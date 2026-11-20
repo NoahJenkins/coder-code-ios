@@ -94,8 +94,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 				sessionRef.current = next;
 				await save(next);
 				return tokens.accessToken;
-			} catch {
-				await signOut();
+			} catch (err) {
+				// Sign out only when the server rejects the refresh token or the
+				// client. A network failure keeps the session for a later retry.
+				const code = (err as { code?: string }).code;
+				if (code === "invalid_grant" || code === "invalid_client" || code === "unauthorized_client") {
+					await signOut();
+				}
 				return null;
 			}
 		})();
