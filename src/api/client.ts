@@ -1,0 +1,109 @@
+import type { Response as CoderResponse } from "./typesGenerated";
+
+/** An error from the Coder API, with the server's message when it sent one. */
+export class ApiError extends Error {
+	readonly status: number;
+	readonly detail?: string;
+
+	constructor(status: number, message: string, detail?: string) {
+		super(message);
+		this.name = "ApiError";
+		this.status = status;
+		this.detail = detail;
+	}
+}
+
+/**
+ * Supplies the deployment URL and a valid access token. The session layer
+ * implements it, so the client can refresh a token and retry once.
+ */
+export interface Credentials {
+	baseURL: string;
+	getAccessToken: () => Promise<string>;
+	/** Called after a 401. Returns a new token, or null when sign-in is needed. */
+	refreshAccessToken: () => Promise<string | null>;
+}
+
+type Query = Record<string, string | number | boolean | undefined>;
+
+export const buildURL = (baseURL: string, path: string, query?: Query): string => {
+	const url = new URL(path, baseURL);
+	for (const [key, value] of Object.entries(query ?? {})) {
+		if (value !== undefined) {
+			url.searchParams.set(key, String(value));
+		}
+	}
+	return url.toString();
+};
+
+const readError = async (res: Response): Promise<ApiError> => {
+	let message = `Request failed with status ${res.status}`;
+	let detail: string | undefined;
+	try {
+		const body = (await res.json()) as Partial<CoderResponse> & {
+			error_description?: string;
+		};
+		message = body.message || body.error_description || message;
+		detail = body.detail;
+	} catch {
+		// The body was not JSON. Keep the generic message.
+	}
+	return new ApiError(res.status, message, detail);
+};
+
+export class CoderClient {
+	constructor(private readonly credentials: Credentials) {}
+
+	get baseURL(): string {
+		return this.credentials.baseURL;
+	}
+
+	async request<T>(
+		method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
+		path: string,
+		options: { query?: Query; body?: unknown; signal?: AbortSignal } = {},
+	): Promise<T> {
+		const send = async (token: string) =>
+			fetch(buildURL(this.credentials.baseURL, path, options.query), {
+				method,
+				signal: options.signal,
+				headers: {
+					Accept: "application/json",
+					Authorization: `Bearer ${token}`,
+					...(options.body !== undefined
+						? { "Content-Type": "application/json" }
+						: {}),
+				},
+				body:
+					options.body !== undefined ? JSON.stringify(options.body) : undefined,
+			});
+
+		let res = await send(await this.credentials.getAccessToken());
+		if (res.status === 401) {
+			const token = await this.credentials.refreshAccessToken();
+			if (token) {
+				res = await send(token);
+			}
+		}
+		if (!res.ok) {
+			throw await readError(res);
+		}
+		if (res.status === 204) {
+			return undefined as T;
+		}
+		const text = await res.text();
+		return (text ? JSON.parse(text) : undefined) as T;
+	}
+
+	/** Builds a WebSocket URL for an API path. */
+	webSocketURL(path: string, query?: Query): string {
+		return buildURL(this.credentials.baseURL, path, query).replace(
+			/^http/,
+			"ws",
+		);
+	}
+
+	getAccessToken(): Promise<string> {
+		return this.credentials.getAccessToken();
+	}
+}

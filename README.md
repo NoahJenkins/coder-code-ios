@@ -1,56 +1,65 @@
-# Welcome to your Expo app 👋
+# Coder Code for iOS
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+An iOS app for [coder-code](https://github.com/NoahJenkins/coder-code), the
+fork of Coder that runs Coder Agents chats on external harnesses (Claude Code,
+Codex, and others). It uses the same backend as the web UI.
 
-## Get started
+The primary device is iPhone Duo. The app works on the outer display and uses
+the inner display for a three-column layout: chats, the conversation, and an
+inspector. Other iPhones and iPad use the same layout code.
 
-1. Install dependencies
+The design is `fork/ios-app.md` in the coder-code repository.
 
-   ```bash
-   npm install
-   ```
+## Status
 
-2. Start the app
+Phase 1 (in progress):
 
-   ```bash
-   npx expo start
-   ```
+- Sign-in with the coderd OAuth2 provider (PKCE), or with a session token.
+- Chat list, live with the chat watch socket.
+- Conversation with streamed output, tool calls, queued messages, steer, and
+  stop.
+- Inspector with chat details, pull request status, and subagents.
 
-In the output, you'll find options to open the app in a
+Phase 2 adds push notifications through APNs and a new-chat screen. Phase 3
+adds Live Activities, the half-open posture, and Apple Pencil input.
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+## Requirements
 
-You can start developing by editing the files inside the **src/app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+- Node.js 22 or later and npm.
+- Xcode 27.1 or later with the iOS 27.1 simulator runtime, for the iPhone Duo
+  simulator.
+- A coder-code deployment the device can reach. For OAuth2 sign-in, start
+  coderd with `--oauth2-provider-enable`.
 
-## Get a fresh project
+Expo Go is not supported. The app needs a development build.
 
-When you're ready, run:
+## Develop
 
-```bash
-npm run reset-project
+```sh
+npm install
+npm run ios          # builds a development build and starts Metro
+npm test             # unit tests (Jest)
+npm run typecheck
+npm run lint
 ```
 
-This command will move the starter code to the **example** directory and create a blank **src/app** directory where you can start developing.
+## API types
 
-### Other setup steps
+`src/api/typesGenerated.ts` is a copy of coder-code's
+`site/src/api/typesGenerated.ts`. `CODER_CODE_COMMIT` records the source commit.
+To update it from a coder-code clone next to this repository:
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+```sh
+npm run sync-types -- <commit>   # or no argument to resync the pinned commit
+```
 
-## Learn more
+## Layout
 
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+| Path | Contents |
+|------|----------|
+| `src/app/` | Routes (Expo Router). `_layout.tsx` has the split view. |
+| `src/api/` | REST client, WebSocket helper, and API types. |
+| `src/auth/` | OAuth2 sign-in and the session store (Keychain). |
+| `src/chat/` | Chat state: the stream reducer (`timeline.ts`), display rows, and hooks. |
+| `src/components/` | Screens and views. |
+| `src/layout/` | Split view state and the compact or regular layout class. |

@@ -39,3 +39,14 @@ Docs: https://docs.expo.dev/eas/index.md
 - If `ios/` and `android/` directories do not exist, they are generated (Continuous Native Generation). Never create or edit them by hand — configure native behavior in `app.json` and config plugins.
 - Expo Go only includes its bundled native modules. After adding a library with native code, the app needs a development build: `npx expo run:ios|android` locally, or `eas build --profile development`.
 - Prefer recommended Expo modules over third-party libraries, and check your available skills before adding dependencies. Docs: https://docs.expo.dev/versions/latest/index.md
+
+## This project
+
+- Read `README.md` first. The design is `fork/ios-app.md` in the coder-code repository.
+- `src/api/typesGenerated.ts` is generated. Never edit it; run `npm run sync-types`.
+- The stream reducer (`src/chat/timeline.ts`) follows the web UI's rules in coder-code
+  `site/src/pages/AgentsPage/components/ChatConversation/useChatStore.ts`. Keep them in step and
+  extend `src/chat/__tests__` when you change it.
+- Layout: use the system split view and `useLayoutClass()`. Never branch on orientation.
+  Pad content with safe-area insets on both horizontal edges (the iPhone Duo rail can be on either side).
+- Before handoff, run `npm run typecheck`, `npm run lint`, and `npm test`.

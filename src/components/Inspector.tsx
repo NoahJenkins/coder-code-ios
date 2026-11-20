@@ -1,0 +1,122 @@
+import { useQuery } from "@tanstack/react-query";
+import { useGlobalSearchParams } from "expo-router";
+import * as WebBrowser from "expo-web-browser";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+
+import { getChat } from "@/api/chats";
+import type { Chat, ChatDiffStatus } from "@/api/typesGenerated";
+import { useClient, useSession } from "@/auth/session";
+import { colors, space } from "@/theme";
+
+import { statusLabel } from "./StatusBadge";
+
+function Field({ label, value }: { label: string; value?: string | number | null }) {
+	if (value === undefined || value === null || value === "") return null;
+	return (
+		<View style={styles.field}>
+			<Text style={styles.fieldLabel}>{label}</Text>
+			<Text style={styles.fieldValue} selectable>
+				{value}
+			</Text>
+		</View>
+	);
+}
+
+function PullRequest({ diff }: { diff: ChatDiffStatus }) {
+	return (
+		<View style={styles.section}>
+			<Text style={styles.sectionTitle}>Pull request</Text>
+			<Text style={styles.prTitle}>{diff.pull_request_title || diff.head_branch || diff.git_branch}</Text>
+			<View style={styles.diffRow}>
+				<Text style={[styles.diffStat, { color: colors.success }]}>+{diff.additions}</Text>
+				<Text style={[styles.diffStat, { color: colors.danger }]}>−{diff.deletions}</Text>
+				<Text style={styles.fieldValue}>
+					{diff.changed_files} {diff.changed_files === 1 ? "file" : "files"}
+				</Text>
+			</View>
+			<Field label="State" value={diff.pull_request_draft ? "draft" : diff.pull_request_state} />
+			<Field label="Branch" value={diff.head_branch ?? diff.git_branch} />
+			{diff.url ? (
+				<Pressable onPress={() => void WebBrowser.openBrowserAsync(diff.url as string)} accessibilityRole="link">
+					<Text style={styles.link}>Open on GitHub</Text>
+				</Pressable>
+			) : null}
+		</View>
+	);
+}
+
+function Details({ chat }: { chat: Chat }) {
+	const { state } = useSession();
+	const baseURL = state.status === "signedIn" ? state.baseURL : "";
+	return (
+		<>
+			<View style={styles.section}>
+				<Text style={styles.sectionTitle}>Chat</Text>
+				<Field label="Status" value={statusLabel(chat.status)} />
+				<Field label="Harness" value={chat.harness?.slug} />
+				<Field label="Directory" value={chat.harness?.working_directory} />
+				<Field label="Created" value={new Date(chat.created_at).toLocaleString()} />
+				<Field label="Summary" value={chat.summary} />
+				<Pressable
+					onPress={() => void WebBrowser.openBrowserAsync(`${baseURL}/agents/${chat.id}`)}
+					accessibilityRole="link"
+				>
+					<Text style={styles.link}>Open in the web UI</Text>
+				</Pressable>
+			</View>
+			{chat.diff_status ? <PullRequest diff={chat.diff_status} /> : null}
+			{chat.children.length > 0 ? (
+				<View style={styles.section}>
+					<Text style={styles.sectionTitle}>Subagents</Text>
+					{chat.children.map((child) => (
+						<View key={child.id} style={styles.child}>
+							<Text style={styles.fieldValue} numberOfLines={1}>
+								{child.title}
+							</Text>
+							<Text style={styles.fieldLabel}>{statusLabel(child.status)}</Text>
+						</View>
+					))}
+				</View>
+			) : null}
+		</>
+	);
+}
+
+/** The trailing column on the inner display (a sheet on the outer display). */
+export function Inspector() {
+	const client = useClient();
+	const { id } = useGlobalSearchParams<{ id?: string }>();
+	const chat = useQuery({
+		queryKey: ["chat", id],
+		queryFn: ({ signal }) => getChat(client, id as string, signal),
+		enabled: !!id,
+	});
+	return (
+		<SafeAreaView edges={["top", "right", "bottom"]} style={styles.root}>
+			<ScrollView contentContainerStyle={styles.content} contentInsetAdjustmentBehavior="automatic">
+				{chat.data ? (
+					<Details chat={chat.data} />
+				) : (
+					<Text style={styles.empty}>Select a chat to see its details.</Text>
+				)}
+			</ScrollView>
+		</SafeAreaView>
+	);
+}
+
+const styles = StyleSheet.create({
+	root: { flex: 1, backgroundColor: colors.groupedBackground },
+	content: { padding: space.lg, gap: space.lg },
+	section: { gap: space.sm, padding: space.md, borderRadius: 12, backgroundColor: colors.background },
+	sectionTitle: { fontSize: 13, fontWeight: "600", color: colors.secondaryLabel, textTransform: "uppercase" },
+	field: { gap: 2 },
+	fieldLabel: { fontSize: 13, color: colors.secondaryLabel },
+	fieldValue: { fontSize: 15, color: colors.label },
+	prTitle: { fontSize: 16, fontWeight: "600", color: colors.label },
+	diffRow: { flexDirection: "row", gap: space.md, alignItems: "baseline" },
+	diffStat: { fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
+	child: { flexDirection: "row", justifyContent: "space-between", gap: space.sm },
+	link: { color: colors.tint, fontSize: 15, paddingVertical: space.xs },
+	empty: { color: colors.secondaryLabel, fontSize: 15, textAlign: "center", marginTop: space.xl },
+});
