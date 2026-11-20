@@ -16,6 +16,8 @@ import {
 	type TokenResponse,
 } from "expo-auth-session";
 
+import * as SecureStore from "expo-secure-store";
+
 import { ApiError } from "@/api/client";
 
 export const REDIRECT_URI = "codercode://oauth/callback";
@@ -85,6 +87,28 @@ export const registerClient = async (discovery: DiscoveryDocument): Promise<stri
 	const body = (await res.json()) as RegistrationResponse;
 	return body.client_id;
 };
+
+const clientKey = (baseURL: string) =>
+	`coder.oauth.client.${baseURL.replace(/[^A-Za-z0-9.-]/g, "_")}`;
+
+/**
+ * Returns this app's OAuth2 client ID for a deployment. The first sign-in
+ * registers the client and saves its ID, so later sign-ins work even after
+ * an admin turns dynamic client registration off again.
+ */
+export const getOrRegisterClient = async (
+	discovery: DiscoveryDocument,
+	baseURL: string,
+): Promise<{ clientId: string; saved: boolean }> => {
+	const saved = await SecureStore.getItemAsync(clientKey(baseURL));
+	if (saved) return { clientId: saved, saved: true };
+	const clientId = await registerClient(discovery);
+	await SecureStore.setItemAsync(clientKey(baseURL), clientId);
+	return { clientId, saved: false };
+};
+
+/** Forgets a saved client ID, for example after the server deleted the client. */
+export const forgetClient = (baseURL: string) => SecureStore.deleteItemAsync(clientKey(baseURL));
 
 const toTokens = (res: TokenResponse): OAuthTokens => ({
 	accessToken: res.accessToken,

@@ -37,9 +37,12 @@ half-open posture, and Apple Pencil input.
   simulator.
 - A coder-code deployment the device can reach. For OAuth2 sign-in:
   - start coderd with `--oauth2-provider-enable`;
-  - as an admin, turn on dynamic client registration once:
+  - as an admin, turn on dynamic client registration:
     `PUT /api/v2/oauth2-provider/settings` with
-    `{"dynamic_client_registration_enabled": true}`;
+    `{"dynamic_client_registration_enabled": true}`. The app registers itself
+    on its first sign-in to a deployment and saves the client ID. After that
+    you can turn registration off again: later sign-ins and token refresh
+    reuse the saved client;
   - use HTTPS. Over plain HTTP the consent page fails its CSRF origin check,
     so on a local `http://` server sign in with a session token instead.
 - For push: an Apple Developer account, the coder-code APNs settings

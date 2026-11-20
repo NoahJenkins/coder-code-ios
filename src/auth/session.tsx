@@ -20,8 +20,9 @@ import {
 	discover,
 	normalizeDeploymentURL,
 	type OAuthTokens,
+	forgetClient,
+	getOrRegisterClient,
 	refresh,
-	registerClient,
 } from "./oauth";
 
 const STORAGE_KEY = "coder.session.v1";
@@ -179,8 +180,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		async (deploymentURL: string): Promise<boolean> => {
 			const baseURL = normalizeDeploymentURL(deploymentURL);
 			const discovery = await discover(baseURL);
-			const clientId = await registerClient(discovery);
-			const tokens = await authorize(discovery, clientId);
+			const { clientId, saved } = await getOrRegisterClient(discovery, baseURL);
+			let tokens: OAuthTokens | null;
+			try {
+				tokens = await authorize(discovery, clientId);
+			} catch (err) {
+				// A saved client can be gone (deleted by an admin, or a reset
+				// database). Forget it, so the next attempt registers again.
+				if (saved) await forgetClient(baseURL);
+				throw err;
+			}
 			if (!tokens) return false;
 			discoveryRef.current = discovery;
 			await activateNew({ method: "oauth", baseURL, clientId, tokens });
