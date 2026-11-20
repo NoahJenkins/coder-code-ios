@@ -10,6 +10,7 @@ import { ChatList } from "@/components/ChatList";
 import { Inspector } from "@/components/Inspector";
 import { SignInScreen } from "@/components/SignInScreen";
 import { SplitProvider, useSplit } from "@/layout/split";
+import { usePushNotifications } from "@/push/usePushNotifications";
 
 void SplashScreen.preventAutoHideAsync();
 
@@ -21,6 +22,7 @@ void SplashScreen.preventAutoHideAsync();
  */
 function SignedInLayout() {
 	const { ref, setCollapsed, inspectorOpen, setInspectorOpen } = useSplit();
+	usePushNotifications();
 	return (
 		<SplitView
 			ref={ref}

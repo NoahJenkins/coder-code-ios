@@ -179,7 +179,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 		async (deploymentURL: string): Promise<boolean> => {
 			const baseURL = normalizeDeploymentURL(deploymentURL);
 			const discovery = await discover(baseURL);
-			const clientId = await registerClient(discovery, baseURL);
+			const clientId = await registerClient(discovery);
 			const tokens = await authorize(discovery, clientId);
 			if (!tokens) return false;
 			discoveryRef.current = discovery;

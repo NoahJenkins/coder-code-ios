@@ -13,9 +13,10 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { Chat } from "@/api/typesGenerated";
-import { useSession } from "@/auth/session";
+import { useClient, useSession } from "@/auth/session";
 import { useChats } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
+import { unregisterPush } from "@/push/push";
 import { colors, space } from "@/theme";
 
 import { StatusBadge } from "./StatusBadge";
@@ -92,6 +93,7 @@ export function ChatList() {
 	const { data, isLoading, error, refetch, isRefetching } = useChats();
 	const { openChat } = useSplit();
 	const { state, signOut } = useSession();
+	const client = useClient();
 	const params = useGlobalSearchParams<{ id?: string }>();
 	const [query, setQuery] = useState("");
 
@@ -159,7 +161,11 @@ export function ChatList() {
 					{user ? `${user.username} · ` : ""}
 					{state.status === "signedIn" ? new URL(state.baseURL).host : ""}
 				</Text>
-				<Pressable onPress={() => void signOut()} accessibilityRole="button" hitSlop={8}>
+				<Pressable
+					onPress={() => void unregisterPush(client).finally(() => void signOut())}
+					accessibilityRole="button"
+					hitSlop={8}
+				>
 					<Text style={styles.link}>Sign out</Text>
 				</Pressable>
 			</View>

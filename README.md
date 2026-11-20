@@ -20,16 +20,31 @@ Phase 1 (in progress):
   stop.
 - Inspector with chat details, pull request status, and subagents.
 
-Phase 2 adds push notifications through APNs and a new-chat screen. Phase 3
-adds Live Activities, the half-open posture, and Apple Pencil input.
+Phase 2 (started):
+
+- Push notifications: the app registers its APNs token with
+  `POST /api/v2/users/me/push-devices` and opens the chat when you tap a
+  notification. The server side is coder-code PR #7. A server without it
+  answers 404, and the app then skips push.
+
+Still to do in phase 2: a new-chat screen. Phase 3 adds Live Activities, the
+half-open posture, and Apple Pencil input.
 
 ## Requirements
 
 - Node.js 22 or later and npm.
 - Xcode 27.1 or later with the iOS 27.1 simulator runtime, for the iPhone Duo
   simulator.
-- A coder-code deployment the device can reach. For OAuth2 sign-in, start
-  coderd with `--oauth2-provider-enable`.
+- A coder-code deployment the device can reach. For OAuth2 sign-in:
+  - start coderd with `--oauth2-provider-enable`;
+  - as an admin, turn on dynamic client registration once:
+    `PUT /api/v2/oauth2-provider/settings` with
+    `{"dynamic_client_registration_enabled": true}`;
+  - use HTTPS. Over plain HTTP the consent page fails its CSRF origin check,
+    so on a local `http://` server sign in with a session token instead.
+- For push: an Apple Developer account, the coder-code APNs settings
+  (`CODER_APNS_*`), and a development build on a device. The simulator does
+  not get APNs tokens.
 
 Expo Go is not supported. The app needs a development build.
 

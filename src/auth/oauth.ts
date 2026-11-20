@@ -52,11 +52,15 @@ interface RegistrationResponse {
 }
 
 /** Registers this app as a public OAuth2 client and returns its client ID. */
-export const registerClient = async (
-	discovery: DiscoveryDocument,
-	baseURL: string,
-): Promise<string> => {
-	const endpoint = discovery.registrationEndpoint ?? new URL("/oauth2/register", baseURL).toString();
+export const registerClient = async (discovery: DiscoveryDocument): Promise<string> => {
+	const endpoint = discovery.registrationEndpoint;
+	if (!endpoint) {
+		throw new ApiError(
+			403,
+			"This deployment does not allow app sign-in yet.",
+			"An admin must turn on dynamic client registration (PUT /api/v2/oauth2-provider/settings with dynamic_client_registration_enabled). You can also sign in with a session token.",
+		);
+	}
 	const res = await fetch(endpoint, {
 		method: "POST",
 		headers: { "Content-Type": "application/json", Accept: "application/json" },
