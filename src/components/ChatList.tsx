@@ -19,6 +19,7 @@ import { useSplit } from "@/layout/split";
 import { unregisterPush } from "@/push/push";
 import { colors, space } from "@/theme";
 
+import { NewChatSheet } from "./NewChatSheet";
 import { StatusBadge } from "./StatusBadge";
 
 export const relativeTime = (iso: string, now = Date.now()): string => {
@@ -96,6 +97,7 @@ export function ChatList() {
 	const client = useClient();
 	const params = useGlobalSearchParams<{ id?: string }>();
 	const [query, setQuery] = useState("");
+	const [composing, setComposing] = useState(false);
 
 	const chats = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -116,9 +118,20 @@ export function ChatList() {
 	return (
 		<SafeAreaView edges={["top", "left"]} style={styles.root}>
 			<View style={styles.header}>
-				<Text style={styles.title} accessibilityRole="header">
-					Chats
-				</Text>
+				<View style={styles.titleRow}>
+					<Text style={styles.title} accessibilityRole="header">
+						Chats
+					</Text>
+					<Pressable
+						onPress={() => setComposing(true)}
+						style={({ pressed }) => [styles.newButton, pressed && styles.rowPressed]}
+						accessibilityRole="button"
+						accessibilityLabel="New chat"
+						hitSlop={8}
+					>
+						<Text style={styles.newButtonText}>New</Text>
+					</Pressable>
+				</View>
 				<TextInput
 					style={styles.search}
 					value={query}
@@ -151,11 +164,12 @@ export function ChatList() {
 					contentInsetAdjustmentBehavior="automatic"
 					ListEmptyComponent={
 						<Text style={styles.empty}>
-							{query ? "No chats match your search." : "No chats yet. Start one from the web UI."}
+							{query ? "No chats match your search." : "No chats yet. Tap New to start one."}
 						</Text>
 					}
 				/>
 			)}
+			<NewChatSheet visible={composing} onClose={() => setComposing(false)} />
 			<View style={styles.footer}>
 				<Text style={styles.footerText} numberOfLines={1}>
 					{user ? `${user.username} · ` : ""}
@@ -176,7 +190,10 @@ export function ChatList() {
 const styles = StyleSheet.create({
 	root: { flex: 1, backgroundColor: colors.background },
 	header: { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm, gap: space.sm },
+	titleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
 	title: { fontSize: 28, fontWeight: "700", color: colors.label },
+	newButton: { paddingHorizontal: space.md, minHeight: 36, borderRadius: 18, justifyContent: "center", backgroundColor: colors.tertiaryFill },
+	newButtonText: { fontSize: 15, fontWeight: "600", color: colors.tint },
 	search: {
 		fontSize: 17,
 		paddingHorizontal: space.md,

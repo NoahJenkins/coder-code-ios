@@ -7,6 +7,7 @@ import type {
 	CreateChatMessageResponse,
 	CreateChatRequest,
 	User,
+	WorkspacesResponse,
 } from "./typesGenerated";
 
 export const getMe = (client: CoderClient, signal?: AbortSignal) =>
@@ -68,4 +69,10 @@ export const markChatRead = (client: CoderClient, chatId: string) =>
 export const getChatHarnesses = (client: CoderClient, workspaceId: string) =>
 	client.request<ChatHarnessOption[]>("GET", "/api/v2/chats/harnesses", {
 		query: { workspace_id: workspaceId },
+	});
+
+export const listMyWorkspaces = (client: CoderClient, signal?: AbortSignal) =>
+	client.request<WorkspacesResponse>("GET", "/api/v2/workspaces", {
+		query: { q: "owner:me", limit: 100 },
+		signal,
 	});
