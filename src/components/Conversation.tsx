@@ -90,13 +90,17 @@ export function Conversation({ chatId }: { chatId: string }) {
 		[timeline.messages, timeline.live, timeline.queued],
 	);
 	const busy = isBusy(status);
-	const settings = useChatSettings(chat, busy);
+	// Plan mode changes only between turns, with no messages waiting.
+	const planLocked = busy || status === "requires_action" || timeline.queued.length > 0;
+	const settings = useChatSettings(chat, planLocked);
 	const withSettings = async (text: string) => {
 		if (settings.kind !== "builtIn") return send(text);
-		const chosen = settings.messageSettings();
-		const res = await send(text, chosen);
-		settings.sent(chosen);
-		return res;
+		const chosen = await settings.prepareSend();
+		try {
+			return await send(text, chosen);
+		} finally {
+			settings.sent(chosen);
+		}
 	};
 
 	return (

@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { getChatHarnesses, getChatModels, updateChatHarness } from "@/api/chats";
+import { getChat, getChatHarnesses, getChatMessages, getChatModels, updateChatHarness } from "@/api/chats";
 import type { Chat, ChatHarnessConfigOption, ChatPlanMode } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
@@ -24,9 +24,9 @@ export type ChatSettings =
 			/** Plan mode for the next message, as the switch shows it. */
 			planMode: boolean;
 			/**
-			 * Plan mode cannot change while a turn runs: coderd keeps one
-			 * plan mode per chat, so messages sent during a turn would
-			 * share whichever mode came last.
+			 * Plan mode cannot change while a turn runs or messages wait:
+			 * coderd keeps one plan mode per chat, so those messages would
+			 * run with whichever mode came last.
 			 */
 			planModeLocked: boolean;
 			loading: boolean;
@@ -37,11 +37,12 @@ export type ChatSettings =
 			/**
 			 * What the next message sends. Model, effort, and plan mode go
 			 * with the message, so a new turn runs with what the controls
-			 * show. Plan mode is sent only when the user changed it here and
-			 * no turn runs.
+			 * show. A plan mode change is sent only when the server shows no
+			 * running turn and no waiting messages, read just before the
+			 * send; otherwise this throws.
 			 */
-			messageSettings: () => MessageSettings;
-			/** Records a plan mode that a sent message set. */
+			prepareSend: () => Promise<MessageSettings>;
+			/** After a send that changed plan mode: read the chat again. */
 			sent: (settings: MessageSettings) => void;
 	  }
 	| {
@@ -60,7 +61,10 @@ export type ChatSettings =
  * the config options of a harness chat, and how to change them after the
  * chat started.
  */
-export function useChatSettings(chat: Chat | undefined, busy = false): ChatSettings {
+/** Statuses in which no turn runs or waits to resume. */
+const PLAN_CHANGE_STATUSES = new Set(["waiting", "error", "paused"]);
+
+export function useChatSettings(chat: Chat | undefined, locked = false): ChatSettings {
 	const client = useClient();
 	const queryClient = useQueryClient();
 	const harness = chat?.harness;
@@ -121,26 +125,38 @@ export function useChatSettings(chat: Chat | undefined, busy = false): ChatSetti
 		models,
 		model,
 		effort,
-		// While a turn runs, the switch shows the chat's own mode.
-		planMode: busy ? planModeOn(chat) : (chosenPlan ?? planModeOn(chat)),
-		planModeLocked: busy,
+		// While locked, the switch shows the chat's own mode.
+		planMode: locked ? planModeOn(chat) : (chosenPlan ?? planModeOn(chat)),
+		planModeLocked: locked,
 		loading: catalog.isLoading,
 		error: catalog.error ? (catalog.error as Error).message : null,
 		setModel: setChosenModel,
 		setEffort: setChosenEffort,
 		setPlanMode: setChosenPlan,
-		messageSettings: () => ({
-			model_config_id: model?.id,
-			reasoning_effort: effort,
+		prepareSend: async () => {
+			const settings: MessageSettings = { model_config_id: model?.id, reasoning_effort: effort };
+			if (locked || chosenPlan === undefined) return settings;
+			// The app's view of the chat can be stale (a stalled stream, a
+			// queued steer): ask the server right before the send.
+			const [fresh, messages] = await Promise.all([
+				getChat(client, chat.id),
+				getChatMessages(client, chat.id, { limit: 1 }),
+			]);
+			if (planModeOn(fresh) === chosenPlan) return settings;
+			if (!PLAN_CHANGE_STATUSES.has(fresh.status) || (messages.queued_messages ?? []).length > 0) {
+				throw new Error(
+					"Plan mode can change only when the agent is idle and no messages wait. Wait for it, or switch plan mode back to send now.",
+				);
+			}
 			// coderd sets the chat's plan mode with the message: "plan" on, ""
 			// off (codersdk.CreateChatMessageRequest; the generated type lists
-			// only "plan"). Omitted: no change.
-			plan_mode: !busy && chosenPlan !== undefined ? ((chosenPlan ? "plan" : "") as ChatPlanMode) : undefined,
-		}),
+			// only "plan").
+			return { ...settings, plan_mode: (chosenPlan ? "plan" : "") as ChatPlanMode };
+		},
 		sent: (settings) => {
-			if (settings.plan_mode === undefined) return;
-			const plan = settings.plan_mode === "plan" ? "plan" : undefined;
-			queryClient.setQueryData<Chat>(["chat", chat.id], (prev) => (prev ? { ...prev, plan_mode: plan } : prev));
+			// A lost response leaves the outcome unknown, and watch events
+			// omit a cleared plan mode: read the chat again.
+			if (settings.plan_mode !== undefined) void queryClient.invalidateQueries({ queryKey: ["chat", chat.id] });
 		},
 	};
 }
