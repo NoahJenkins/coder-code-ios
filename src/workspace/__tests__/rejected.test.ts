@@ -8,9 +8,17 @@ const { rejectedParameterNames } =
 
 describe("rejectedParameterNames", () => {
 	it("uses field errors when the server sends them", () => {
-		expect(rejectedParameterNames(new ApiError(400, "bad", undefined, [{ field: "cpu", detail: "too high" }]))).toEqual([
-			"cpu",
-		]);
+		expect(
+			rejectedParameterNames(
+				new ApiError(400, "Unable to validate parameters", undefined, [{ field: "cpu", detail: "too high" }]),
+			),
+		).toEqual(["cpu"]);
+		// A workspace tag error names a tag, not a parameter.
+		expect(
+			rejectedParameterNames(
+				new ApiError(400, "Unable to parse workspace tags", undefined, [{ field: "name", detail: "null" }]),
+			),
+		).toEqual([]);
 	});
 
 	it("reads the parameter name from a classic coderd message, not the detail", () => {

@@ -438,7 +438,10 @@ export const simulateClassicBuild = (
 		// and validates an empty optional value through its default.
 		const value = given ?? (p.ephemeral ? undefined : before) ?? p.default_value ?? "";
 		const checked = value === "" && !p.required ? (p.default_value ?? "") : value;
-		const error = validateParameter(p, checked, before);
+		// coderd checks an empty optional value through its default, but the
+		// provider then gets the stored "" itself and checks it as a value.
+		const error =
+			validateParameter(p, checked, before) ?? (value === "" ? validateParameter(p, "", before, true) : null);
 		if (error) errors.set(p.name, error);
 		stored.set(p.name, value);
 	}
@@ -508,7 +511,7 @@ export const isMultiSelect = (param: TemplateVersionParameter): boolean =>
 export const parseList = (value: string): string[] => {
 	try {
 		const parsed: unknown = JSON.parse(value || "[]");
-		return Array.isArray(parsed) ? parsed.map(String) : [];
+		return Array.isArray(parsed) ? parsed.map((v) => (v === null ? "" : String(v))) : [];
 	} catch {
 		return [];
 	}
@@ -519,19 +522,61 @@ export const parseList = (value: string): string[] => {
  * checks every number parameter this way when it provisions.
  */
 export const isGoFloat = (value: string): boolean => {
-	if (/^[+-]?(inf|infinity|nan)$/i.test(value)) return true;
-	if (/^[+-]?0[xX]([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)[pP][+-]?\d+$/.test(value)) return true;
-	// A finite value: a decimal that overflows is an error in Go too.
-	return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value));
+	// Specials: "inf" or "infinity" with an optional sign; "nan" without.
+	if (/^[+-]?(inf|infinity)$/i.test(value) || /^nan$/i.test(value)) return true;
+	if (value.includes("_") && !underscoreOK(value)) return false;
+	const plain = value.replace(/_/g, "");
+	const hex = /^([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?\d+)$/.exec(plain);
+	if (hex) {
+		const [, , int, frac = "", exp] = hex;
+		if (int === "" && frac === "") return false;
+		const mantissa = BigInt(`0x${int || "0"}${frac}`);
+		if (mantissa === 0n) return true;
+		// The highest set bit must stay below 2^1024, or Go reports a range error.
+		const top = mantissa.toString(2).length - 1 + Number(exp) - 4 * frac.length;
+		return top < 1024;
+	}
+	// A decimal; one that overflows is a range error in Go.
+	return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(plain) && Number.isFinite(Number(plain));
+};
+
+/** Go's strconv underscoreOK: "_" only between digits, or after a base prefix. */
+const underscoreOK = (value: string): boolean => {
+	let s = value;
+	if (s.startsWith("+") || s.startsWith("-")) s = s.slice(1);
+	let saw = "^";
+	let i = 0;
+	let hexDigits = false;
+	if (s.length >= 2 && s[0] === "0" && "bBoOxX".includes(s[1])) {
+		i = 2;
+		saw = "0";
+		hexDigits = s[1] === "x" || s[1] === "X";
+	}
+	for (; i < s.length; i++) {
+		const c = s[i];
+		if ((c >= "0" && c <= "9") || (hexDigits && /[a-fA-F]/.test(c))) {
+			saw = "0";
+			continue;
+		}
+		if (c === "_") {
+			if (saw !== "0") return false;
+			saw = "_";
+			continue;
+		}
+		if (saw === "_") return false;
+		saw = "!";
+	}
+	return saw !== "_";
 };
 
 /** A JSON list of strings, or null when the value is not one (coderd's check). */
 export const parseListStrict = (value: string): string[] | null => {
 	try {
 		const parsed: unknown = JSON.parse(value);
-		// Go decodes JSON null into an empty list.
+		// Go decodes JSON null into an empty list, and a null item into "".
 		if (parsed === null) return [];
-		return Array.isArray(parsed) && parsed.every((v) => typeof v === "string") ? parsed : null;
+		if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string" || v === null)) return null;
+		return parsed.map((v) => (v === null ? "" : (v as string)));
 	} catch {
 		return null;
 	}
@@ -561,9 +606,14 @@ export const validateParameter = (
 	param: TemplateVersionParameter,
 	value: string,
 	previous?: string,
+	/**
+	 * Check "" as a value, as the Terraform provider does with a stored
+	 * empty value. Otherwise "" means no value (coderd's check).
+	 */
+	explicit = false,
 ): string | null => {
 	// Like coderd, only "" is no value; "[]" is a list the user chose.
-	if (value === "") return param.required ? "Required." : null;
+	if (value === "" && !explicit) return param.required ? "Required." : null;
 
 	if (param.options.length > 0) {
 		const allowed = new Set(param.options.map((o) => o.value));
@@ -620,11 +670,19 @@ export const validateParameters = (
 	return Object.fromEntries(errors);
 };
 
+/**
+ * The build values for a form. A cleared optional field means its default:
+ * coderd would store "" itself, which the provider checks as a value and
+ * can reject (for example against a regex).
+ */
 export const toBuildParameters = (
 	params: readonly TemplateVersionParameter[],
 	values: ParameterValues,
 ): WorkspaceBuildParameter[] =>
-	params.map((p) => ({ name: p.name, value: valueOf(values, p.name) ?? "" }));
+	params.map((p) => {
+		const value = valueOf(values, p.name) ?? "";
+		return { name: p.name, value: value === "" && !p.required ? (p.default_value ?? "") : value };
+	});
 
 /**
  * Parameters to ask for on update, before anything stops the workspace:

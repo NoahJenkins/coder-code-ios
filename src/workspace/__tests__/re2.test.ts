@@ -56,6 +56,31 @@ describe("re2Match", () => {
 		expect(re2Match(pattern, value)).toBe(expected);
 	});
 
+	it("repeats only the last character of \\Q...\\E", () => {
+		expect(re2Match("^\\Qab\\E+$", "abbb")).toBe(true);
+		expect(re2Match("^\\Qab\\E+$", "abab")).toBe(false);
+	});
+
+	it("reads a zero-padded count as literal text, as Go does", () => {
+		expect(re2Match("^worker{02}$", "worker{02}")).toBe(true);
+		expect(re2Match("^worker{02}$", "workerr")).toBe(false);
+	});
+
+	it("leaves case folding of non-ASCII text to coderd", () => {
+		expect(re2Match("(?i)^\u1e9e$", "ß")).toBeNull();
+		expect(re2Match("(?i)^[a-z]+$", "ı")).toBeNull();
+		expect(re2Match("(?i)^\\P{Lu}$", "a")).toBeNull();
+		expect(re2Match("(?i)^[^\\W]+$", "\u212a")).toBeNull();
+		// Without folding, non-ASCII text is exact.
+		expect(re2Match("^\\p{Greek}+$", "αβ")).toBe(true);
+	});
+
+	it("parses long generated patterns quickly", () => {
+		const started = Date.now();
+		expect(re2Match(`^${"a{1}".repeat(900)}$`, "a".repeat(900))).toBe(true);
+		expect(Date.now() - started).toBeLessThan(1_000);
+	});
+
 	it("returns null for syntax it does not support", () => {
 		expect(re2Match("(a)\\1", "aa")).toBeNull();
 		expect(re2Match("a**", "a")).toBeNull();

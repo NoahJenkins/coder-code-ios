@@ -73,33 +73,41 @@ const unicodeClass = (name: string): CharTest => {
 	throw new Unsupported(`\\p{${name}}`);
 };
 
-/** Code points that RE2 treats as equal to `cp` without case. */
-const caseVariants = (cp: number): number[] => {
-	const ch = String.fromCodePoint(cp);
-	const out = new Set<number>([cp]);
-	for (const v of [ch.toLowerCase(), ch.toUpperCase(), ch.toUpperCase().toLowerCase(), ch.toLowerCase().toUpperCase()]) {
-		const points = [...v];
-		if (points.length === 1) out.add(points[0].codePointAt(0) as number);
-	}
-	return [...out];
+/** ASCII-only case folding; see Parser.foldUsed for non-ASCII text. */
+const asciiVariant = (cp: number): number | null => {
+	if (cp >= 0x41 && cp <= 0x5a) return cp + 0x20;
+	if (cp >= 0x61 && cp <= 0x7a) return cp - 0x20;
+	return null;
 };
 
 const foldTest =
 	(test: CharTest, fold: boolean): CharTest =>
-	(cp) =>
-		test(cp) || (fold && caseVariants(cp).some((v) => v !== cp && test(v)));
+	(cp) => {
+		if (test(cp)) return true;
+		if (!fold) return false;
+		const other = asciiVariant(cp);
+		return other !== null && test(other);
+	};
 
 const isWord = (cp: number | undefined) => cp !== undefined && WORD(cp);
 
 class Parser {
 	private pos = 0;
 	private readonly src: number[];
+	/**
+	 * Case folding with non-ASCII characters needs Go's Unicode simple
+	 * folding tables (ß and ẞ, Kelvin sign and k, dotless i, ...). The matcher
+	 * folds ASCII only, so it gives up when folding meets non-ASCII text.
+	 */
+	foldUsed = false;
+	nonAscii = false;
 
 	constructor(pattern: string) {
 		this.src = [...pattern].map((c) => c.codePointAt(0) as number);
 	}
 
 	parse(): Node {
+		this.nonAscii = this.src.some((cp) => cp > 0x7f) || /\\[pP]|\\x\{|\\x[89a-fA-F]|\\0/.test(String.fromCodePoint(...this.src));
 		const node = this.alternation({ i: false, m: false, s: false });
 		if (this.pos < this.src.length) throw new Unsupported("unbalanced )");
 		return node;
@@ -134,6 +142,21 @@ class Parser {
 		for (;;) {
 			const c = this.peek();
 			if (c === undefined || c === "|" || c === ")") break;
+			if (c === "\\" && this.peek(1) === "Q") {
+				// \Q...\E: each character is its own atom, so a repeat after it
+				// applies to the last character only, as in Go.
+				this.pos += 2;
+				const literals: Node[] = [];
+				while (this.peek() !== undefined && !(this.peek() === "\\" && this.peek(1) === "E")) {
+					const cp = this.next().codePointAt(0) as number;
+					literals.push({ t: "char", test: foldTest((x) => x === cp, flags.i) });
+				}
+				if (this.peek() === "\\") this.pos += 2;
+				const last = literals.pop();
+				items.push(...literals);
+				if (last) items.push(this.repeat(last));
+				continue;
+			}
 			const atom = this.atom(flags);
 			if (atom === null) continue;
 			items.push(this.repeat(atom));
@@ -167,15 +190,26 @@ class Parser {
 
 	/** {n}, {n,}, or {n,m}; anything else is a literal "{" (RE2). */
 	private counted(): [number, number] | null {
-		const rest = this.src
-			.slice(this.pos)
-			.map((cp) => String.fromCodePoint(cp))
-			.join("");
-		const m = /^\{(\d+)(,(\d*))?\}/.exec(rest);
-		if (!m) return null;
-		this.pos += [...m[0]].length;
-		const min = Number(m[1]);
-		const max = m[2] === undefined ? min : m[3] === "" ? Infinity : Number(m[3]);
+		// Scans in place (no copy of the rest of the pattern).
+		let at = this.pos + 1;
+		const digits = () => {
+			const start = at;
+			while (this.src[at] !== undefined && this.src[at] >= 0x30 && this.src[at] <= 0x39) at++;
+			return String.fromCodePoint(...this.src.slice(start, at));
+		};
+		const lo = digits();
+		let hi: string | undefined = lo;
+		if (this.src[at] === 0x2c) {
+			at++;
+			hi = digits();
+		}
+		if (lo === "" || this.src[at] !== 0x7d) return null;
+		// Go reads a count with a leading zero ({02}) as literal text.
+		const bad = (n: string) => n.length > 1 && n.startsWith("0");
+		if (bad(lo) || (hi !== "" && bad(hi))) return null;
+		this.pos = at + 1;
+		const min = Number(lo);
+		const max = hi === "" ? Infinity : Number(hi);
 		if (max < min) throw new Unsupported("bad repeat");
 		return [min, max];
 	}
@@ -229,7 +263,10 @@ class Parser {
 			for (;;) {
 				const f = this.next();
 				if (f === "-") negate = true;
-				else if (f === "i" || f === "m" || f === "s") set[f] = !negate;
+				else if (f === "i" || f === "m" || f === "s") {
+					set[f] = !negate;
+					if (f === "i" && !negate) this.foldUsed = true;
+				}
 				else if (f === "U") {
 					// Ungreedy: same match result.
 				} else if (f === ")") {
@@ -260,16 +297,6 @@ class Parser {
 				return { t: "assert", kind: "wb" };
 			case "B":
 				return { t: "assert", kind: "nwb" };
-			case "Q": {
-				// Literal text up to \E.
-				const items: Node[] = [];
-				while (this.peek() !== undefined && !(this.peek() === "\\" && this.peek(1) === "E")) {
-					const cp = this.next().codePointAt(0) as number;
-					items.push(fold((x) => x === cp));
-				}
-				if (this.peek() === "\\") this.pos += 2;
-				return { t: "cat", items };
-			}
 			default:
 				return fold(this.escapeClass(c));
 		}
@@ -354,10 +381,7 @@ class Parser {
 			if (c === "]" && !first) break;
 			first = false;
 			if (c === "[" && this.peek() === ":") {
-				const rest = this.src
-					.slice(this.pos)
-					.map((cp) => String.fromCodePoint(cp))
-					.join("");
+				const rest = String.fromCodePoint(...this.src.slice(this.pos, this.pos + 12));
 				const m = /^:(\^?)([a-z]+):\]/.exec(rest);
 				if (m) {
 					const posix = POSIX[m[2]];
@@ -582,25 +606,35 @@ const run = (prog: Inst[], text: number[]): boolean => {
 	return false;
 };
 
-const cache = new Map<string, Inst[] | null>();
+type Compiled = { prog: Inst[]; foldAsciiOnly: boolean };
+const cache = new Map<string, Compiled | null>();
+const MAX_PATTERN = 4_000;
 
 /**
  * Go's `regexp.MustCompile(pattern).MatchString(value)`, or null when this
  * matcher does not support the pattern (or the check would be too large).
  */
 export const re2Match = (pattern: string, value: string): boolean | null => {
-	let prog = cache.get(pattern);
-	if (prog === undefined) {
-		try {
-			prog = compile(new Parser(pattern).parse());
-		} catch {
-			prog = null;
+	let compiled = cache.get(pattern);
+	if (compiled === undefined) {
+		compiled = null;
+		if (pattern.length <= MAX_PATTERN) {
+			try {
+				const parser = new Parser(pattern);
+				const prog = compile(parser.parse());
+				// Folding with non-ASCII pattern text needs Go's tables.
+				compiled = parser.foldUsed && parser.nonAscii ? null : { prog, foldAsciiOnly: parser.foldUsed };
+			} catch {
+				compiled = null;
+			}
 		}
 		if (cache.size > 200) cache.clear();
-		cache.set(pattern, prog);
+		cache.set(pattern, compiled);
 	}
-	if (prog === null) return null;
+	if (compiled === null) return null;
 	const text = [...value].map((c) => c.codePointAt(0) as number);
-	if (prog.length * (text.length + 1) > MAX_WORK) return null;
-	return run(prog, text);
+	// The same for non-ASCII values under case folding.
+	if (compiled.foldAsciiOnly && text.some((cp) => cp > 0x7f)) return null;
+	if (compiled.prog.length * (text.length + 1) > MAX_WORK) return null;
+	return run(compiled.prog, text);
 };

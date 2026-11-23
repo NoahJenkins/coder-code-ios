@@ -250,7 +250,11 @@ let formOpenings = 0;
  * mention other names.
  */
 export const rejectedParameterNames = (err: ApiError): string[] => {
-	const fields = err.validations.map((v) => v.field).filter(Boolean);
+	// Field errors name parameters only in a parameter rejection; workspace
+	// tag and preset errors use their own names.
+	const fields = /^Unable to validate parameters$/.test(err.message)
+		? err.validations.map((v) => v.field).filter(Boolean)
+		: [];
 	if (fields.length > 0) return [...new Set(fields)];
 	const classic = /^Unable to validate parameter "((?:[^"\\]|\\.)*)"$/.exec(err.message);
 	return classic ? [unquoteGo(classic[1])] : [];
@@ -638,10 +642,22 @@ export const useWorkspaceActions = () => {
 			} catch (err) {
 				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
 				// Not a parameter rejection (for example a 503): keep the form
-				// and its values, tied to this update's own build, so the next
-				// tap checks again from there.
+				// and its values, now on this update's stop and that stop's own
+				// values, so the next tap checks again from there.
 				if (stopBuildId && !(err instanceof ApiError && err.status === 400)) {
-					setParameterRequest((r) => (r ? { ...r, buildId: ownBuildId, draft } : r));
+					try {
+						const after = await getWorkspace(client, ws.id);
+						if (after.latest_build.id !== ownBuildId) throw new Error("another build");
+						const afterPrevious = await getBuildParameters(client, ownBuildId);
+						formOpenings += 1;
+						const revision = formOpenings;
+						setParameterRequest((r) =>
+							r ? { ...r, workspace: after, buildId: ownBuildId, previous: afterPrevious, draft, revision } : r,
+						);
+					} catch {
+						// The next tap finds the form stale and shows fresh values.
+						setParameterRequest((r) => (r ? { ...r, draft } : r));
+					}
 				}
 				if (err instanceof ApiError && err.status === 400) {
 					// Rebuild the form from one consistent state after the

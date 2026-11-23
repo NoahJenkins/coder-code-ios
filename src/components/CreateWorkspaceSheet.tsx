@@ -247,19 +247,32 @@ function DetailsStep({
 				// come with "Unable to validate parameter(s)"; only other
 				// responses describe the workspace name.
 				const forParameters = /^Unable to validate parameter/.test(err.message);
-				const name = forParameters ? undefined : err.validations.find((v) => v.field === "name");
+				// Workspace tag and preset errors name tags and presets, not
+				// fields of this form: they show in the message below.
+				const forTemplate = /^Unable to (parse workspace tags|validate presets)/.test(err.message);
+				const name = forParameters || forTemplate ? undefined : err.validations.find((v) => v.field === "name");
 				if (name) setNameError(name.detail);
-				setErrors(
-					redact(
-						Object.fromEntries(
-							err.validations
-								.filter((v) => forParameters || v.field !== "name")
-								.map((v) => [v.field, v.detail]),
+				if (!forTemplate) {
+					setErrors(
+						redact(
+							Object.fromEntries(
+								err.validations
+									.filter((v) => forParameters || v.field !== "name")
+									.map((v) => [v.field, v.detail]),
+							),
 						),
-					),
-				);
+					);
+				}
 			}
-			setError(err instanceof Error ? err.message : "The workspace was not created.");
+			const tagDetails =
+				err instanceof ApiError && /^Unable to (parse workspace tags|validate presets)/.test(err.message)
+					? err.validations.map((v) => `${v.field}: ${v.detail}`)
+					: [];
+			setError(
+				err instanceof Error
+					? [err.message, ...tagDetails].join(" ")
+					: "The workspace was not created.",
+			);
 		} finally {
 			setBusy(false);
 		}

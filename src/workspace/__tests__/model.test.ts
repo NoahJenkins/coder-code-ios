@@ -571,3 +571,36 @@ describe("prototype names", () => {
 		expect(valueOf({}, "constructor")).toBeUndefined();
 	});
 });
+
+describe("Go value rules", () => {
+	const { isGoFloat, parseListStrict, toBuildParameters, simulateClassicBuild } =
+		jest.requireActual<typeof import("../model")>("../model");
+	it("follows strconv.ParseFloat", () => {
+		for (const ok of ["1", "-2.5", ".5", "1e3", "1_000.50", "Inf", "-infinity", "NaN", "0x1p-2", "0x1.8p1"]) {
+			expect([ok, isGoFloat(ok)]).toEqual([ok, true]);
+		}
+		for (const bad of ["", "-", "auto", "+NaN", "1__0", "_1", "1e400", "0x1p1024", "0x1", "infin"]) {
+			expect([bad, isGoFloat(bad)]).toEqual([bad, false]);
+		}
+	});
+
+	it("decodes lists like Go's encoding/json", () => {
+		expect(parseListStrict("null")).toEqual([]);
+		expect(parseListStrict('[null,"us-east"]')).toEqual(["", "us-east"]);
+		expect(parseListStrict("[1]")).toBeNull();
+	});
+
+	it("sends a cleared optional field as its default", () => {
+		const params = [param({ name: "label", default_value: "dev" }), param({ name: "must", required: true })];
+		expect(toBuildParameters(params, { label: "", must: "" })).toEqual([
+			{ name: "label", value: "dev" },
+			{ name: "must", value: "" },
+		]);
+	});
+
+	it("checks a stored empty value the way the provider will", () => {
+		const params = [param({ name: "label", default_value: "dev", validation_regex: "^[a-z]+$", validation_error: "Bad." })];
+		expect(simulateClassicBuild(params, { label: "" }, {}).errors.label).toBe("Bad.");
+		expect(simulateClassicBuild(params, { label: "ok" }, {}).errors.label).toBeUndefined();
+	});
+});
