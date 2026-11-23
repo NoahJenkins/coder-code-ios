@@ -1,0 +1,535 @@
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { ApiError, type CoderClient, SessionEndedError } from "@/api/client";
+import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
+import type {
+	ProvisionerJobLog,
+	ServerSentEvent,
+	TemplateVersionParameter,
+	Workspace,
+	WorkspaceBuild,
+	WorkspaceBuildParameter,
+	WorkspacesResponse,
+} from "@/api/typesGenerated";
+import {
+	activateWorkspace,
+	cancelWorkspaceBuild,
+	createWorkspaceBuild,
+	getBuildLogs,
+	getBuildParameters,
+	getRichParameters,
+	getTemplate,
+	getWorkspace,
+	listWorkspaces,
+} from "@/api/workspaces";
+import { useClient } from "@/auth/session";
+
+import {
+	blockedParameters,
+	isOlderWorkspace,
+	isTransitioning,
+	parametersToAsk,
+	startVersionId,
+	type WorkspaceAction,
+} from "./model";
+
+export const workspacesQueryKey = ["workspaces", "me"] as const;
+/** Deleted workspaces seen on a watch socket, so an older poll cannot bring them back. */
+const deletedQueryKey = ["workspaces", "deleted"] as const;
+export const workspaceQueryKey = (id: string) => ["workspace", id] as const;
+
+/** Applies a fresh workspace to the list. A deleted workspace leaves it. */
+export const mergeWorkspace = (list: WorkspacesResponse, ws: Workspace): WorkspacesResponse => {
+	if (ws.latest_build.status === "deleted") {
+		const workspaces = list.workspaces.filter((w) => w.id !== ws.id);
+		return { ...list, workspaces, count: workspaces.length };
+	}
+	return {
+		...list,
+		workspaces: list.workspaces.map((w) => (w.id === ws.id && !isOlderWorkspace(ws, w) ? ws : w)),
+	};
+};
+
+/**
+ * Writes a fresh workspace to its own cache entry and to the list. An older
+ * snapshot (for example a slow REST response after a watch event) is ignored.
+ */
+export const storeWorkspace = (queryClient: QueryClient, ws: Workspace) => {
+	if (ws.latest_build.status === "deleted") {
+		// Keep deletion records for the whole session (the query client is
+		// per session), so a slow poll can never bring a workspace back.
+		queryClient.setQueryDefaults(deletedQueryKey, { gcTime: Infinity, staleTime: Infinity });
+		queryClient.setQueryData<Record<string, Workspace>>(deletedQueryKey, (prev) => ({ ...prev, [ws.id]: ws }));
+	}
+	queryClient.setQueryData<Workspace>(workspaceQueryKey(ws.id), (prev) =>
+		prev && isOlderWorkspace(ws, prev) ? prev : ws,
+	);
+	queryClient.setQueryData<WorkspacesResponse>(workspacesQueryKey, (prev) =>
+		prev ? mergeWorkspace(prev, ws) : prev,
+	);
+};
+
+/**
+ * The user's workspaces. There is no watch socket for a list, so it polls:
+ * fast while a build runs, slow otherwise.
+ */
+export const useWorkspaces = () => {
+	const client = useClient();
+	const queryClient = useQueryClient();
+	return useQuery({
+		queryKey: workspacesQueryKey,
+		queryFn: async ({ signal }) => {
+			const fresh = await listWorkspaces(client, signal);
+			// A watch event can be newer than this list. Keep the newer one,
+			// and keep out a workspace that a newer event showed as deleted.
+			const cached = new Map(
+				(queryClient.getQueryData<WorkspacesResponse>(workspacesQueryKey)?.workspaces ?? []).map((w) => [w.id, w]),
+			);
+			const deleted = queryClient.getQueryData<Record<string, Workspace>>(deletedQueryKey) ?? {};
+			const workspaces = fresh.workspaces
+				.filter((w) => {
+					const gone = deleted[w.id];
+					return !gone || isOlderWorkspace(gone, w);
+				})
+				.map((w) => {
+					const c = cached.get(w.id);
+					return c && isOlderWorkspace(w, c) ? c : w;
+				});
+			return { ...fresh, workspaces, count: workspaces.length };
+		},
+		refetchInterval: (query) =>
+			query.state.data?.workspaces.some((w) => isTransitioning(w.latest_build.status))
+				? 3_000
+				: 30_000,
+	});
+};
+
+/** One workspace, kept live with the workspace watch socket. */
+export const useWorkspace = (workspaceId: string) => {
+	const client = useClient();
+	const queryClient = useQueryClient();
+	const [socketStatus, setSocketStatus] = useState<SocketStatus>("connecting");
+
+	const query = useQuery({
+		queryKey: workspaceQueryKey(workspaceId),
+		queryFn: async ({ signal }) => {
+			const fresh = await getWorkspace(client, workspaceId, signal);
+			// The watch socket can deliver a newer state while this request runs.
+			const cached = queryClient.getQueryData<Workspace>(workspaceQueryKey(workspaceId));
+			return cached && isOlderWorkspace(fresh, cached) ? cached : fresh;
+		},
+		// A backstop for missed watch events while a build runs.
+		refetchInterval: (q) => (q.state.data && isTransitioning(q.state.data.latest_build.status) ? 5_000 : false),
+		initialData: () =>
+			queryClient
+				.getQueryData<WorkspacesResponse>(workspacesQueryKey)
+				?.workspaces.find((w) => w.id === workspaceId),
+		initialDataUpdatedAt: () => queryClient.getQueryState(workspacesQueryKey)?.dataUpdatedAt,
+	});
+
+	useEffect(
+		() =>
+			openReconnectingSocket<ServerSentEvent>({
+				client,
+				url: () => client.webSocketURL(`/api/v2/workspaces/${workspaceId}/watch-ws`),
+				onStatus: setSocketStatus,
+				onMessage: (event) => {
+					if (event.type !== "data" || !event.data) return;
+					storeWorkspace(queryClient, event.data as Workspace);
+				},
+			}),
+		[client, queryClient, workspaceId],
+	);
+
+	return { ...query, socketStatus };
+};
+
+const jobActive = (build: WorkspaceBuild) =>
+	build.job.status === "pending" || build.job.status === "running" || build.job.status === "canceling";
+
+/**
+ * Logs of one build. A running build streams new lines; a finished build
+ * loads them once, and only when `enabled`. Mount it with `key={build.id}`,
+ * so a new build starts with an empty log.
+ */
+export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean) => {
+	const client = useClient();
+	const [logs, setLogs] = useState<ProvisionerJobLog[]>([]);
+	const [error, setError] = useState<string | null>(null);
+	const buildId = build?.id;
+	const active = build ? jobActive(build) : false;
+	const activeRef = useRef(active);
+	const lastId = useRef(0);
+
+	useEffect(() => {
+		activeRef.current = active;
+	}, [active]);
+
+	const append = useCallback((next: ProvisionerJobLog[]) => {
+		const fresh = next.filter((l) => l.id > lastId.current);
+		if (fresh.length === 0) return;
+		lastId.current = fresh[fresh.length - 1].id;
+		setLogs((prev) => [...prev, ...fresh]);
+	}, []);
+
+	useEffect(() => {
+		if (!buildId || !enabled || !active) return;
+		return openReconnectingSocket<ProvisionerJobLog>({
+			client,
+			url: () =>
+				client.webSocketURL(`/api/v2/workspacebuilds/${buildId}/logs`, {
+					follow: true,
+					after: lastId.current || undefined,
+				}),
+			onMessage: (log) => append([log]),
+			// The server closes the stream when the job ends.
+			shouldReconnect: () => activeRef.current,
+		});
+	}, [client, buildId, enabled, active, append]);
+
+	useEffect(() => {
+		// Load the full log once a build is finished (and after a stream, to
+		// catch the last lines).
+		if (!buildId || !enabled || active) return;
+		const controller = new AbortController();
+		getBuildLogs(client, buildId, controller.signal)
+			.then(append)
+			.catch((err: unknown) => {
+				if (!controller.signal.aborted) {
+					setError(err instanceof Error ? err.message : "The logs did not load.");
+				}
+			});
+		return () => controller.abort();
+	}, [client, buildId, enabled, active, append]);
+
+	return { logs, error, streaming: active && enabled };
+};
+
+/**
+ * Reads the workspace and returns it if its latest build is still the one the
+ * user saw, in the same state. Otherwise it throws, and nothing is sent.
+ */
+const assertUnchanged = async (client: CoderClient, seen: Workspace): Promise<Workspace> => {
+	const latest = await getWorkspace(client, seen.id);
+	if (
+		latest.latest_build.id !== seen.latest_build.id ||
+		latest.latest_build.status !== seen.latest_build.status
+	) {
+		throw new Error("The workspace changed since you looked at it. Check it, then try again.");
+	}
+	return latest;
+};
+
+/**
+ * The fields to show when the workspace changed while the update form was
+ * open: the ones that need a value, or every changeable one.
+ */
+const recheckAsk = (
+	parameters: TemplateVersionParameter[],
+	previous: WorkspaceBuildParameter[],
+): TemplateVersionParameter[] => {
+	const ask = parametersToAsk(parameters, previous);
+	return ask.length > 0 ? ask : parameters.filter((p) => p.mutable && !p.ephemeral);
+};
+
+/**
+ * Polls until `build` is no longer running. Fails if another build replaced
+ * it (for example a stop or start from another client), so a restart never
+ * continues after a build it did not start.
+ */
+const waitForBuild = async (client: CoderClient, workspaceId: string, build: WorkspaceBuild): Promise<Workspace> => {
+	const deadline = Date.now() + 15 * 60_000;
+	for (;;) {
+		let ws: Workspace;
+		try {
+			ws = await getWorkspace(client, workspaceId);
+		} catch (err) {
+			// A network error or a 5xx/429 is temporary: keep checking the same
+			// build until the deadline. Other errors (403, 404) stop.
+			// A request from an ended session is final.
+			const temporary =
+				!(err instanceof SessionEndedError) &&
+				(!(err instanceof ApiError) || err.status >= 500 || err.status === 429);
+			if (!temporary || Date.now() > deadline) throw err;
+			await new Promise((r) => setTimeout(r, 3_000));
+			continue;
+		}
+		if (ws.latest_build.id !== build.id) {
+			throw new Error("Another build started on this workspace. Check it, then try again.");
+		}
+		if (!isTransitioning(ws.latest_build.status)) return ws;
+		if (Date.now() > deadline) throw new Error("The build did not finish in 15 minutes.");
+		await new Promise((r) => setTimeout(r, 1_500));
+	}
+};
+
+/** An update that needs values for some parameters first. */
+export interface ParameterRequest {
+	workspace: Workspace;
+	/** The build that `previous` came from. The form's values belong to it. */
+	buildId: string;
+	versionId: string;
+	/** All parameters of the new version. */
+	parameters: TemplateVersionParameter[];
+	/** The parameters to show in the form. */
+	ask: TemplateVersionParameter[];
+	previous: WorkspaceBuildParameter[];
+}
+
+export type PendingAction = WorkspaceAction | "cancel" | "delete" | null;
+
+export const useWorkspaceActions = () => {
+	const client = useClient();
+	const queryClient = useQueryClient();
+	const [pending, setPending] = useState<PendingAction>(null);
+	const [error, setError] = useState<string | null>(null);
+	const [parameterRequest, setParameterRequest] = useState<ParameterRequest | null>(null);
+
+	const refresh = useCallback(
+		async (workspaceId: string) => {
+			try {
+				storeWorkspace(queryClient, await getWorkspace(client, workspaceId));
+			} catch {
+				// The watch socket or the next poll catches up.
+			}
+			void queryClient.invalidateQueries({ queryKey: workspacesQueryKey });
+		},
+		[client, queryClient],
+	);
+
+	const stopAndWait = useCallback(
+		async (ws: Workspace) => {
+			if (ws.latest_build.status !== "running") return;
+			const stop = await createWorkspaceBuild(client, ws.id, { transition: "stop" });
+			void refresh(ws.id);
+			const stopped = await waitForBuild(client, ws.id, stop);
+			if (stopped.latest_build.status !== "stopped") {
+				throw new Error(`The stop build ended as "${stopped.latest_build.status}".`);
+			}
+		},
+		[client, refresh],
+	);
+
+	/** Starts the new template version, or asks for missing parameters. */
+	/**
+	 * Starts the new template version, or asks for missing parameters.
+	 *
+	 * It stops, waits for that stop build, then starts the checked version
+	 * (pinned). It does not use a chained start (on_success): coderd checks
+	 * the chained start's parameters only after the stop, so a rejected
+	 * update would leave the workspace stopped with no error. A start error
+	 * here is reported, and the form stays open. Like the web UI, this leaves
+	 * a short gap between the stop and the start; closing it needs a pinned
+	 * chained start, which needs template admin rights.
+	 */
+	const update = useCallback(
+		async (ws: Workspace, values?: WorkspaceBuildParameter[], versionId?: string, basedOnBuildId?: string) => {
+			const targetVersion =
+				versionId ?? (await getTemplate(client, ws.template_id)).active_version_id;
+			// Always work from the current state, never from the snapshot a
+			// form was opened with.
+			const now = await getWorkspace(client, ws.id);
+			const [parameters, previous] = await Promise.all([
+				getRichParameters(client, targetVersion),
+				getBuildParameters(client, now.latest_build.id),
+			]);
+			const openForm = (at: Workspace, atPrevious: WorkspaceBuildParameter[], ask: TemplateVersionParameter[]) =>
+				setParameterRequest({
+					workspace: at,
+					buildId: at.latest_build.id,
+					versionId: targetVersion,
+					parameters,
+					ask,
+					previous: atPrevious,
+				});
+			const explainBlocked = (blocked: readonly { name: string; display_name?: string }[]) =>
+				new Error(
+					`The new template version does not accept the current value of ${blocked
+						.map((p) => `"${p.display_name || p.name}"`)
+						.join(", ")}, and it cannot change after creation. Ask a template admin to fix the template, or create a new workspace.`,
+				);
+
+			// Values from a form belong to the build it was opened with. If
+			// another build ran since, show the form again with fresh values.
+			if (values && basedOnBuildId !== now.latest_build.id) {
+				const ask = recheckAsk(parameters, previous);
+				const blocked = blockedParameters(ask, previous);
+				if (blocked.length > 0) throw explainBlocked(blocked);
+				openForm(now, previous, ask);
+				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
+			}
+			// Check everything before anything stops the workspace.
+			if (values) {
+				const prev = new Map(previous.map((p) => [p.name, p.value]));
+				const changedImmutable = parameters.filter(
+					(p) =>
+						!p.mutable &&
+						prev.has(p.name) &&
+						values.some((v) => v.name === p.name && v.value !== prev.get(p.name)),
+				);
+				if (changedImmutable.length > 0) throw explainBlocked(changedImmutable);
+			} else {
+				const ask = parametersToAsk(parameters, previous);
+				const blocked = blockedParameters(ask, previous);
+				if (blocked.length > 0) throw explainBlocked(blocked);
+				if (ask.length > 0) {
+					openForm(now, previous, ask);
+					return;
+				}
+			}
+
+			// Another build can finish while the reads above run. Check again
+			// right before the stop, so the stop never hits a build that the
+			// checks did not see. (A build can still land between this read and
+			// the stop request; coderd has no expected-build precondition.)
+			const latest = await getWorkspace(client, ws.id);
+			if (latest.latest_build.id !== now.latest_build.id) {
+				if (values) {
+					const latestPrevious = await getBuildParameters(client, latest.latest_build.id);
+					const ask = recheckAsk(parameters, latestPrevious);
+					const blocked = blockedParameters(ask, latestPrevious);
+					if (blocked.length > 0) throw explainBlocked(blocked);
+					openForm(latest, latestPrevious, ask);
+				}
+				throw new Error("Another build ran on this workspace just now. Check it, then update again.");
+			}
+			// Decide from this final snapshot: the same build can have moved on
+			// (for example from starting to running) since the first read.
+			if (isTransitioning(latest.latest_build.status)) {
+				throw new Error("A build is running on this workspace. Update again when it finishes.");
+			}
+			const wasRunning = latest.latest_build.status === "running";
+			await stopAndWait(latest);
+			try {
+				await createWorkspaceBuild(client, ws.id, {
+					transition: "start",
+					template_version_id: targetVersion,
+					rich_parameter_values: values ?? [],
+				});
+			} catch (err) {
+				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
+				if (err instanceof ApiError && err.status === 400) {
+					// Rebuild the form from one consistent state after the
+					// failure: the current build and its own parameters.
+					// The build ID and its parameters always come as a pair. If
+					// either read fails, report it and open no form, so stale
+					// values are never labelled with a newer build.
+					let after: Workspace;
+					let afterPrevious: WorkspaceBuildParameter[];
+					try {
+						after = await getWorkspace(client, ws.id);
+						afterPrevious =
+							after.latest_build.id === now.latest_build.id
+								? previous
+								: await getBuildParameters(client, after.latest_build.id);
+					} catch {
+						throw new Error(
+							`${prefix}The new version did not accept the parameters, and the current values did not load. Tap Update to try again.`,
+						);
+					}
+					// Field errors name the parameters. Classic templates can
+					// fail without them; then offer every changeable parameter.
+					const rejected = err.validations.map((v) => v.field);
+					const ask =
+						rejected.length > 0
+							? parametersToAsk(parameters, afterPrevious, rejected)
+							: parameters.filter((p) => p.mutable && !p.ephemeral);
+					const blocked = blockedParameters(ask, afterPrevious);
+					if (blocked.length > 0) throw new Error(prefix + explainBlocked(blocked).message);
+					openForm(after, afterPrevious, ask);
+					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
+				}
+				if (prefix && err instanceof Error) throw new Error(prefix + err.message);
+				throw err;
+			}
+		},
+		[client, stopAndWait],
+	);
+
+	const run = useCallback(
+		async (ws: Workspace, action: Exclude<PendingAction, null>, values?: WorkspaceBuildParameter[]) => {
+			setPending(action);
+			setError(null);
+			try {
+				// Act only on the build the user saw. If another client changed
+				// the workspace since, do nothing and let the user look again.
+				const current = ["start", "stop", "restart", "retry", "delete"].includes(action)
+					? await assertUnchanged(client, ws)
+					: ws;
+				switch (action) {
+					case "start":
+						await createWorkspaceBuild(client, ws.id, {
+							transition: "start",
+							template_version_id: startVersionId(current),
+						});
+						break;
+					case "stop":
+						await createWorkspaceBuild(client, ws.id, { transition: "stop" });
+						break;
+					case "restart":
+						// Stop, wait for that build, then start the same version
+						// (pinned, so a promotion meanwhile is not an upgrade). See
+						// update for why this does not use a chained start.
+						await stopAndWait(current);
+						try {
+							await createWorkspaceBuild(client, ws.id, {
+								transition: "start",
+								template_version_id: startVersionId(current),
+							});
+						} catch (err) {
+							throw new Error(
+								`The workspace stopped, but it did not start again. ${err instanceof Error ? err.message : ""}`.trim(),
+							);
+						}
+						break;
+					case "retry":
+						await createWorkspaceBuild(client, ws.id, {
+							transition: current.latest_build.transition,
+							template_version_id: current.latest_build.template_version_id,
+						});
+						break;
+					case "update":
+						await update(ws, values, parameterRequest?.versionId, parameterRequest?.buildId);
+						break;
+					case "activate":
+						await activateWorkspace(client, ws.id);
+						break;
+					case "cancel":
+						try {
+							await cancelWorkspaceBuild(
+								client,
+								ws.latest_build.id,
+								ws.latest_build.job.status === "pending" ? "pending" : undefined,
+							);
+						} catch (err) {
+							if (err instanceof ApiError && err.status === 412) {
+								throw new Error("The build started before the cancel arrived.");
+							}
+							throw err;
+						}
+						break;
+					case "delete":
+						await createWorkspaceBuild(client, ws.id, { transition: "delete" });
+						break;
+				}
+				if (action === "update" && values) setParameterRequest(null);
+			} catch (err) {
+				setError(err instanceof Error ? err.message : "The action failed.");
+			} finally {
+				setPending(null);
+				void refresh(ws.id);
+			}
+		},
+		[client, stopAndWait, update, refresh, parameterRequest],
+	);
+
+	return {
+		run,
+		pending,
+		error,
+		clearError: () => setError(null),
+		parameterRequest,
+		dismissParameters: () => setParameterRequest(null),
+	};
+};

@@ -1,0 +1,61 @@
+diff --git a/node_modules/react-native-screens/ios/gamma/split/RNSSplitHostController.mm b/node_modules/react-native-screens/ios/gamma/split/RNSSplitHostController.mm
+index c7d2db7..6995abb 100644
+--- a/node_modules/react-native-screens/ios/gamma/split/RNSSplitHostController.mm
++++ b/node_modules/react-native-screens/ios/gamma/split/RNSSplitHostController.mm
+@@ -470,11 +470,32 @@ static const NSInteger maxNumberOfInspectors = 1;
+ - (void)splitViewControllerDidCollapse:(UISplitViewController *)svc
+ {
+   [[self reactEventEmitter] emitOnCollapse];
++  [self reapplyInspectorVisibility];
+ }
+ 
+ - (void)splitViewControllerDidExpand:(UISplitViewController *)svc
+ {
+   [[self reactEventEmitter] emitOnExpand];
++  [self reapplyInspectorVisibility];
++}
++
++/**
++ * coder-code-ios patch: UIKit keeps its own inspector visibility for the
++ * collapsed and the expanded layout. An inspector hidden while collapsed comes
++ * back after an expand, and the next collapse presents it as a sheet. The
++ * `showInspector` prop sends a change only, so apply it again after each
++ * transition to keep UIKit in step with JS.
++ */
++- (void)reapplyInspectorVisibility
++{
++  __weak auto weakSelf = self;
++  dispatch_async(dispatch_get_main_queue(), ^{
++    auto strongSelf = weakSelf;
++    if (strongSelf == nil || strongSelf->_splitHostComponentView == nil) {
++      return;
++    }
++    [strongSelf toggleSplitViewInspector:strongSelf->_splitHostComponentView.showInspector];
++  });
+ }
+ 
+ #if RNS_IPHONE_OS_VERSION_AVAILABLE(26_0)
+diff --git a/node_modules/react-native-screens/ios/gamma/split/RNSSplitScreenComponentView.mm b/node_modules/react-native-screens/ios/gamma/split/RNSSplitScreenComponentView.mm
+index 6c7c99c..34bd1d0 100644
+--- a/node_modules/react-native-screens/ios/gamma/split/RNSSplitScreenComponentView.mm
++++ b/node_modules/react-native-screens/ios/gamma/split/RNSSplitScreenComponentView.mm
+@@ -66,12 +66,17 @@ namespace react = facebook::react;
+       return;
+     }
+ 
++    // coder-code-ios patch: the inspector can move between a sheet and the
++    // split view more than once (fold, unfold, fold). Attach and detach only
++    // when the state changes; RCTSurfaceTouchHandler asserts otherwise.
+     if (self.window != nil) {
+       if (_touchHandler == nil) {
+         _touchHandler = [RCTSurfaceTouchHandler new];
+       }
+-      [_touchHandler attachToView:self];
+-    } else {
++      if (_touchHandler.view == nil) {
++        [_touchHandler attachToView:self];
++      }
++    } else if (_touchHandler != nil && _touchHandler.view == self) {
+       [_touchHandler detachFromView:self];
+     }
+   }

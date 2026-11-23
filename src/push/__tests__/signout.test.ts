@@ -1,0 +1,213 @@
+/// <reference types="jest" />
+import { ApiError, type CoderClient } from "@/api/client";
+
+const mockStore = new Map<string, string>();
+
+jest.mock("expo-secure-store", () => ({
+	getItemAsync: jest.fn(async (k: string) => mockStore.get(k) ?? null),
+	setItemAsync: jest.fn(async (k: string, v: string) => {
+		mockStore.set(k, v);
+	}),
+	deleteItemAsync: jest.fn(async (k: string) => {
+		mockStore.delete(k);
+	}),
+}));
+
+jest.mock("expo-notifications", () => ({
+	getPermissionsAsync: jest.fn(async () => ({ status: "granted", canAskAgain: false })),
+	requestPermissionsAsync: jest.fn(),
+	getDevicePushTokenAsync: jest.fn(async () => ({ data: "ab".repeat(32) })),
+	unregisterForNotificationsAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("expo-application", () => ({
+	applicationId: "com.example.app",
+	getIosPushNotificationServiceEnvironmentAsync: jest.fn(async () => "development"),
+}));
+
+// Imported after the mocks.
+const push = jest.requireActual<typeof import("../push")>("../push");
+
+/** Build info answers with a deployment ID per URL, unless `deploymentId` is null. */
+const withBuildInfo = (
+	handler: (method: string, path: string) => Promise<unknown>,
+	deploymentId: string | null,
+) =>
+	jest.fn((method: string, path: string) => {
+		if (path !== "/api/v2/buildinfo") return handler(method, path);
+		return deploymentId ? Promise.resolve({ deployment_id: deploymentId }) : Promise.reject(new Error("offline"));
+	});
+
+const fakeClient = (
+	handler: (method: string, path: string) => Promise<unknown>,
+	baseURL = "https://coder.example.com",
+	deploymentId: string | null = `deployment-of-${baseURL}`,
+) => ({ baseURL, request: withBuildInfo(handler, deploymentId) }) as unknown as CoderClient;
+
+/** Calls other than the build info lookup. */
+const apiCalls = (client: CoderClient) =>
+	(client.request as jest.Mock).mock.calls.filter((c) => c[1] !== "/api/v2/buildinfo");
+
+beforeEach(() => mockStore.clear());
+
+describe("sign-out and push registration", () => {
+	it("waits for an in-flight registration, then queues its row for deletion", async () => {
+		let finishPost: (v: unknown) => void = () => undefined;
+		const client = fakeClient((method) =>
+			method === "POST" ? new Promise((resolve) => (finishPost = resolve)) : Promise.resolve(undefined),
+		);
+
+		const registration = push.registerForPush(client);
+		// Let the registration reach its POST.
+		await new Promise((r) => setTimeout(r, 0));
+
+		let cancelled = false;
+		const cancel = push.cancelPushRegistration().then(() => {
+			cancelled = true;
+		});
+		await new Promise((r) => setTimeout(r, 0));
+		// Sign-out must not continue while the POST is still running.
+		expect(cancelled).toBe(false);
+
+		finishPost({ id: "row-1" });
+		await registration;
+		await cancel;
+		expect(cancelled).toBe(true);
+
+		// The row that the late POST saved is queued, not lost.
+		await push.forgetPushOnDevice("https://coder.example.com");
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://coder.example.com", deviceId: "row-1" },
+		]);
+	});
+
+	it("keeps pending deletes on server errors and drops them on 404", async () => {
+		mockStore.set(
+			"coder.push.pending-deletes.v1",
+			JSON.stringify([
+				{ baseURL: "https://a", deviceId: "server-error" },
+				{ baseURL: "https://a", deviceId: "gone" },
+				{ baseURL: "https://a", deviceId: "deleted" },
+				{ baseURL: "https://b", deviceId: "other-deployment" },
+			]),
+		);
+		const client = fakeClient(async (_method, path) => {
+			if (path.endsWith("server-error")) throw new ApiError(500, "db down");
+			if (path.endsWith("gone")) throw new ApiError(404, "not found");
+			return undefined;
+		});
+
+		await push.retryPendingDeletes(client, "https://a");
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://a", deviceId: "server-error" },
+			{ baseURL: "https://b", deviceId: "other-deployment" },
+		]);
+	});
+
+	it("stops a registration that starts after sign-out began", async () => {
+		const client = fakeClient(async () => ({ id: "late-row" }));
+		// The session started, then a pending-delete retry ran ...
+		const startGeneration = push.pushGeneration();
+		// ... and sign-out began before the retry finished.
+		await push.cancelPushRegistration();
+		const result = await push.registerForPush(client, () => false, startGeneration);
+		expect(result.status).toBe("unavailable");
+		expect(apiCalls(client)).toHaveLength(0);
+		expect(mockStore.has("coder.push.device.v1")).toBe(false);
+	});
+
+	it("keeps an entry that sign-out queues while a retry is running", async () => {
+		mockStore.set("coder.push.pending-deletes.v1", JSON.stringify([{ baseURL: "https://a", deviceId: "old" }]));
+		let finishDelete: () => void = () => undefined;
+		const client = fakeClient(
+			() => new Promise<undefined>((resolve) => (finishDelete = () => resolve(undefined))),
+		);
+
+		const retry = push.retryPendingDeletes(client, "https://a");
+		await new Promise((r) => setTimeout(r, 0));
+
+		// Sign-out queues a new row while the retry's DELETE is in flight.
+		mockStore.set("coder.push.device.v1", "new");
+		await push.forgetPushOnDevice("https://a");
+
+		finishDelete();
+		await retry;
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://a", deviceId: "new" },
+		]);
+	});
+
+	it("does not let a stuck APNs token request hold sign-out", async () => {
+		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
+		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+		const client = fakeClient(async () => ({ id: "never" }));
+		void push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 0));
+
+		const started = Date.now();
+		await push.cancelPushRegistration();
+		// Bounded by the cancel wait (3 s), not by the token request.
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(apiCalls(client)).toHaveLength(0);
+	}, 10_000);
+
+	it("sends the next session's registration only after a late one from the ended session", async () => {
+		let finishA: (v: unknown) => void = () => undefined;
+		const clientA = fakeClient(() => new Promise((resolve) => (finishA = resolve)));
+		const clientB = fakeClient(async () => ({ id: "row-b" }));
+
+		const a = push.registerForPush(clientA);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(apiCalls(clientA)).toHaveLength(1);
+
+		// Session A signs out without waiting; session B starts and registers.
+		void push.cancelPushRegistration();
+		const b = push.registerForPush(clientB, () => false, push.pushGeneration());
+		await new Promise((r) => setTimeout(r, 0));
+		// B's POST waits for A's, so B's lands last on the server.
+		expect(apiCalls(clientB)).toHaveLength(0);
+
+		finishA({ id: "row-a" });
+		await a;
+		await b;
+		expect(apiCalls(clientB)).toHaveLength(1);
+		expect(mockStore.get("coder.push.device.v1")).toBe("row-b");
+		// A's late row is queued for deletion, not kept.
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://coder.example.com", deviceId: "row-a" },
+		]);
+	});
+
+	it("does not make another deployment wait for a stalled POST", async () => {
+		const stalled = fakeClient(() => new Promise(() => undefined));
+		const other = fakeClient(async () => ({ id: "row-other" }), "https://other.example.com");
+
+		void push.registerForPush(stalled);
+		await new Promise((r) => setTimeout(r, 0));
+		const cancel = push.cancelPushRegistration();
+		await push.registerForPush(other, () => false, push.pushGeneration());
+		expect(apiCalls(other)).toHaveLength(1);
+		await cancel;
+	}, 10_000);
+
+	it("registers with a token that arrives late", async () => {
+		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
+		let deliver: (v: unknown) => void = () => undefined;
+		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(
+			() => new Promise((resolve) => (deliver = resolve)),
+		);
+		const client = fakeClient(async () => ({ id: "row-late" }), "https://late.example.com");
+		const registration = push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 50));
+		deliver({ data: "cd".repeat(32) });
+		expect((await registration).status).toBe("registered");
+		expect(apiCalls(client)).toHaveLength(1);
+	});
+
+	it("waits instead of registering when the deployment ID cannot be read", async () => {
+		const client = fakeClient(async () => ({ id: "row" }), "https://nobuildinfo.example.com", null);
+		expect((await push.registerForPush(client)).status).toBe("unavailable");
+		expect(apiCalls(client)).toHaveLength(0);
+	});
+});
+

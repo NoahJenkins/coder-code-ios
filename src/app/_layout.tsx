@@ -1,33 +1,49 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { usePathname } from "expo-router";
 import { SplitView } from "expo-router/unstable-split-view";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
+import { restoreAppearance } from "@/appearance";
 import { SessionProvider, useSession } from "@/auth/session";
-import { ChatList } from "@/components/ChatList";
 import { Inspector } from "@/components/Inspector";
+import { Sidebar } from "@/components/Sidebar";
 import { SignInScreen } from "@/components/SignInScreen";
 import { SplitProvider, useSplit } from "@/layout/split";
 import { usePushNotifications } from "@/push/usePushNotifications";
 
 void SplashScreen.preventAutoHideAsync();
+// Apply a saved Light or Dark choice before the first screen shows.
+void restoreAppearance();
 
 /**
- * One layout for both displays. The system split view shows the chat list,
- * the conversation, and the inspector side by side on the inner display, and
+ * One layout for both displays. The system split view shows the sidebar
+ * (chats or workspaces), the selected chat or workspace, and the chat
+ * inspector side by side on the inner display, and
  * collapses to one column (with a back button) on the outer display. It also
  * keeps content off the fold when the device is partly open.
  */
 function SignedInLayout() {
 	const { ref, setCollapsed, inspectorOpen, setInspectorOpen } = useSplit();
+	// The inspector shows chat details only. The workspace screen has its
+	// details in the main column.
+	const pathname = usePathname();
+	const onChat = pathname.startsWith("/chats/");
 	usePushNotifications();
 	return (
 		<SplitView
 			ref={ref}
-			topColumnForCollapsing="primary"
-			showInspector={inspectorOpen}
+			// Folding the phone keeps the open chat or workspace in view. With
+			// nothing open, the folded phone shows the list.
+			topColumnForCollapsing={pathname === "/" ? "primary" : "secondary"}
+			// Prefer the sidebar beside the main column on the inner display.
+			// On iOS 26 and later it still floats over the main column, so
+			// every column uses ColumnSafeArea to keep content clear of it.
+			preferredDisplayMode="oneBesideSecondary"
+			preferredSplitBehavior="tile"
+			showInspector={inspectorOpen && onChat}
 			onCollapse={() => setCollapsed(true)}
 			onExpand={() => setCollapsed(false)}
 			onInspectorHide={() => setInspectorOpen(false)}
@@ -39,12 +55,30 @@ function SignedInLayout() {
 			}}
 		>
 			<SplitView.Column>
-				<ChatList />
+				<Sidebar />
 			</SplitView.Column>
 			<SplitView.Inspector>
 				<Inspector />
 			</SplitView.Inspector>
 		</SplitView>
+	);
+}
+
+/**
+ * Everything that belongs to one signed-in session: its query cache and the
+ * signed-in screens. It mounts again for every sign-in (keyed by the session
+ * ID), so no data, socket, or pending operation outlives its session.
+ */
+function SessionScope() {
+	const [queryClient] = useState(
+		() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, retry: 1 } } }),
+	);
+	return (
+		<QueryClientProvider client={queryClient}>
+			<SplitProvider>
+				<SignedInLayout />
+			</SplitProvider>
+		</QueryClientProvider>
 	);
 }
 
@@ -57,25 +91,16 @@ function Root() {
 
 	if (state.status === "loading") return null;
 	if (state.status === "signedOut") return <SignInScreen />;
-	return (
-		<SplitProvider>
-			<SignedInLayout />
-		</SplitProvider>
-	);
+	return <SessionScope key={state.id} />;
 }
 
 export default function RootLayout() {
-	const [queryClient] = useState(
-		() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, retry: 1 } } }),
-	);
 	return (
 		<SafeAreaProvider>
-			<QueryClientProvider client={queryClient}>
-				<SessionProvider>
-					<StatusBar style="auto" />
-					<Root />
-				</SessionProvider>
-			</QueryClientProvider>
+			<SessionProvider>
+				<StatusBar style="auto" />
+				<Root />
+			</SessionProvider>
 		</SafeAreaProvider>
 	);
 }

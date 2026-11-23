@@ -1,0 +1,355 @@
+/// <reference types="jest" />
+import type {
+	TemplateVersionParameter,
+	Workspace,
+	WorkspaceAgent,
+	WorkspaceApp,
+	WorkspaceStatus,
+} from "@/api/typesGenerated";
+
+import {
+	appHref,
+	defaultWorkspaceName,
+	initialParameterValues,
+	parametersToAsk,
+	startVersionId,
+	validateParameter,
+	validateWorkspaceName,
+	workspaceAbilities,
+	workspaceStatus,
+} from "../model";
+
+const workspace = (
+	status: WorkspaceStatus,
+	extra: Partial<Workspace> = {},
+): Workspace =>
+	({
+		id: "w1",
+		name: "dev",
+		owner_name: "noah",
+		outdated: false,
+		dormant_at: null,
+		template_require_active_version: false,
+		template_allow_user_cancel_workspace_jobs: true,
+		template_active_version_id: "v2",
+		latest_build: { status, template_version_id: "v1", resources: [] },
+		...extra,
+	}) as unknown as Workspace;
+
+const agent = { name: "main" } as WorkspaceAgent;
+
+const app = (extra: Partial<WorkspaceApp>): WorkspaceApp =>
+	({ slug: "code-server", external: false, subdomain: false, ...extra }) as WorkspaceApp;
+
+const param = (extra: Partial<TemplateVersionParameter>): TemplateVersionParameter =>
+	({
+		name: "p",
+		type: "string",
+		required: false,
+		mutable: true,
+		ephemeral: false,
+		default_value: "",
+		options: [],
+		...extra,
+	}) as TemplateVersionParameter;
+
+describe("workspaceAbilities", () => {
+	it("offers restart and stop for a running workspace", () => {
+		expect(workspaceAbilities(workspace("running")).actions).toEqual(["restart", "stop"]);
+	});
+
+	it("puts update first when the workspace is outdated", () => {
+		expect(workspaceAbilities(workspace("stopped", { outdated: true })).actions).toEqual([
+			"update",
+			"start",
+		]);
+	});
+
+	it("allows only update when the template requires the active version", () => {
+		const ws = workspace("stopped", { outdated: true, template_require_active_version: true });
+		expect(workspaceAbilities(ws).actions).toEqual(["update"]);
+		expect(startVersionId(ws)).toBe("v2");
+	});
+
+	it("allows cancel but no other action while a build runs", () => {
+		const a = workspaceAbilities(workspace("starting"));
+		expect(a.actions).toEqual([]);
+		expect(a.canCancel).toBe(true);
+		expect(a.canDelete).toBe(false);
+	});
+
+	it("does not allow cancel when the template forbids it", () => {
+		const ws = workspace("stopping", { template_allow_user_cancel_workspace_jobs: false });
+		expect(workspaceAbilities(ws).canCancel).toBe(false);
+	});
+
+	it("offers activate for a dormant workspace", () => {
+		const ws = workspace("stopped", { dormant_at: "2026-11-01T00:00:00Z" });
+		expect(workspaceAbilities(ws).actions).toEqual(["activate"]);
+		expect(workspaceStatus(ws).label).toBe("Dormant");
+	});
+
+	it("offers retry for a failed build", () => {
+		expect(workspaceAbilities(workspace("failed")).actions).toEqual(["retry"]);
+	});
+});
+
+describe("appHref", () => {
+	const ctx = {
+		baseURL: "https://coder.example.com",
+		appHost: "*.apps.example.com",
+		workspace: workspace("running"),
+		agent,
+	};
+
+	it("builds a path app URL with a trailing slash", () => {
+		expect(appHref(app({}), ctx)).toBe(
+			"https://coder.example.com/@noah/dev.main/apps/code-server/",
+		);
+	});
+
+	it("builds a subdomain app URL from the wildcard host", () => {
+		expect(appHref(app({ subdomain: true, subdomain_name: "code--main--dev--noah" }), ctx)).toBe(
+			"https://code--main--dev--noah.apps.example.com/",
+		);
+	});
+
+	it("returns null for a subdomain app without a wildcard host", () => {
+		expect(appHref(app({ subdomain: true, subdomain_name: "x" }), { ...ctx, appHost: "" })).toBeNull();
+	});
+
+	it("opens command apps in the web terminal", () => {
+		expect(appHref(app({ command: "htop", slug: "htop" }), ctx)).toBe(
+			"https://coder.example.com/@noah/dev.main/terminal?app=htop",
+		);
+	});
+
+	it("never puts the session token in an external URL", () => {
+		expect(appHref(app({ external: true, url: "https://x.dev/?t=$SESSION_TOKEN" }), ctx)).toBeNull();
+		expect(appHref(app({ external: true, url: "vscode://open" }), ctx)).toBeNull();
+		expect(appHref(app({ external: true, url: "https://x.dev/" }), ctx)).toBe("https://x.dev/");
+	});
+});
+
+describe("workspace names", () => {
+	it("accepts valid names and rejects bad ones", () => {
+		expect(validateWorkspaceName("my-dev-1")).toBeNull();
+		expect(validateWorkspaceName("")).not.toBeNull();
+		expect(validateWorkspaceName("-dev")).not.toBeNull();
+		expect(validateWorkspaceName("dev--box")).not.toBeNull();
+		expect(validateWorkspaceName("a".repeat(33))).not.toBeNull();
+	});
+
+	it("makes a valid default name from any template name", () => {
+		const name = defaultWorkspaceName("Docker (Ubuntu) Template With A Very Long Name", () => 0.5);
+		expect(validateWorkspaceName(name)).toBeNull();
+		expect(defaultWorkspaceName("***", () => 0)).toBe("workspace-0000");
+	});
+});
+
+describe("parameters", () => {
+	it("prefers the preset, then the current build, then the default", () => {
+		const params = [
+			param({ name: "a", default_value: "da" }),
+			param({ name: "b", default_value: "db" }),
+			param({ name: "c", default_value: "dc" }),
+			param({ name: "e", default_value: "de", ephemeral: true }),
+		];
+		const values = initialParameterValues(params, {
+			preset: { Parameters: [{ Name: "a", Value: "preset" }] } as never,
+			previous: [
+				{ name: "a", value: "prev" },
+				{ name: "b", value: "prev" },
+				{ name: "e", value: "prev" },
+			],
+		});
+		expect(values).toEqual({ a: "preset", b: "prev", c: "dc", e: "de" });
+	});
+
+	it("checks required, options, numbers, and patterns", () => {
+		expect(validateParameter(param({ required: true }), "")).toBe("Required.");
+		expect(validateParameter(param({}), "")).toBeNull();
+		expect(
+			validateParameter(param({ options: [{ value: "x" } as never] }), "y"),
+		).toBe("Choose one of the options.");
+		const n = param({ type: "number", validation_min: 1, validation_max: 8 });
+		expect(validateParameter(n, "0")).toMatch(/1 or more/);
+		expect(validateParameter(n, "9")).toMatch(/8 or less/);
+		expect(validateParameter(n, "four")).toBe("Enter a number.");
+		expect(validateParameter(param({ type: "number", validation_monotonic: "increasing" }), "2", "4")).toMatch(
+			/4 or more/,
+		);
+		expect(validateParameter(param({ validation_regex: "^[a-z]+$" }), "ABC")).not.toBeNull();
+		expect(validateParameter(param({ type: "list(string)", required: true }), "[]")).toBe("Required.");
+	});
+
+	it("asks for new required parameters and rejected ones on update", () => {
+		const params = [
+			param({ name: "old", required: true }),
+			param({ name: "new_required", required: true }),
+			param({ name: "new_default", required: true, default_value: "x" }),
+			param({ name: "bad" }),
+		];
+		const ask = parametersToAsk(params, [{ name: "old", value: "1" }, { name: "bad", value: "1" }], ["bad"]);
+		expect(ask.map((p) => p.name)).toEqual(["new_required", "bad"]);
+	});
+});
+
+describe("mergeWorkspace", () => {
+	// Imported here so the model tests above stay free of React Query.
+	const { mergeWorkspace } = jest.requireActual<typeof import("../useWorkspaces")>("../useWorkspaces");
+
+	it("updates a workspace in place and drops a deleted one", () => {
+		const list = { workspaces: [workspace("running"), { ...workspace("stopped"), id: "w2" }], count: 2 };
+		const updated = mergeWorkspace(list, workspace("stopping"));
+		expect(updated.workspaces.map((w) => w.latest_build.status)).toEqual(["stopping", "stopped"]);
+		const removed = mergeWorkspace(list, workspace("deleted"));
+		expect(removed.workspaces.map((w) => w.id)).toEqual(["w2"]);
+		expect(removed.count).toBe(1);
+	});
+});
+
+describe("review fixes", () => {
+	const {
+		isOlderWorkspace,
+		parametersToAsk: ask,
+		previewToParameter,
+		previewErrors,
+		workspaceAbilities: abilities,
+	} = jest.requireActual<typeof import("../model")>("../model");
+
+	it("never offers one-tap retry for a failed delete", () => {
+		const ws = workspace("failed", {
+			latest_build: { status: "failed", transition: "delete", template_version_id: "v1", resources: [] },
+		} as never);
+		expect(abilities(ws).actions).toEqual([]);
+		expect(abilities(ws).canDelete).toBe(true);
+	});
+
+	it("treats an earlier build or an earlier update as older", () => {
+		const at = (n: number, updated: string) =>
+			({ latest_build: { build_number: n, updated_at: updated } }) as unknown as Workspace;
+		expect(isOlderWorkspace(at(3, "2026-01-01T00:00:02Z"), at(4, "2026-01-01T00:00:01Z"))).toBe(true);
+		expect(isOlderWorkspace(at(4, "2026-01-01T00:00:01Z"), at(4, "2026-01-01T00:00:02Z"))).toBe(true);
+		// Equal snapshots are current: fields like `outdated` change without a build.
+		expect(isOlderWorkspace(at(4, "2026-01-01T00:00:02Z"), at(4, "2026-01-01T00:00:02Z"))).toBe(false);
+	});
+
+	it("asks again for a current value the new version rejects", () => {
+		const region = param({ name: "region", options: [{ value: "us" } as never] });
+		expect(ask([region], [{ name: "region", value: "eu" }]).map((p) => p.name)).toEqual(["region"]);
+		expect(ask([region], [{ name: "region", value: "us" }])).toEqual([]);
+	});
+
+	it("converts dynamic parameters and their errors", () => {
+		const preview = {
+			name: "ides",
+			display_name: "IDEs",
+			description: "Pick IDEs",
+			type: "list(string)",
+			form_type: "multi-select",
+			mutable: true,
+			default_value: { value: "[]", valid: true },
+			icon: "",
+			options: [{ name: "GoLand", description: "", value: { value: "GO", valid: true }, icon: "" }],
+			validations: [],
+			required: true,
+			order: 1,
+			ephemeral: false,
+			value: { value: "[]", valid: true },
+			diagnostics: [{ severity: "error", summary: "Required", detail: "Pick at least one.", extra: {} }],
+			styling: {},
+		} as never;
+		const p = previewToParameter(preview);
+		expect(p.options[0].value).toBe("GO");
+		expect(p.default_value).toBe("[]");
+		expect(previewErrors([preview])).toEqual({ ides: "Pick at least one." });
+	});
+});
+
+describe("second review fixes", () => {
+	const { isOlderWorkspace, blockedParameters, previewToParameter } =
+		jest.requireActual<typeof import("../model")>("../model");
+
+	it("treats a job that started later as newer, with equal build timestamps", () => {
+		const snap = (started?: string) =>
+			({
+				latest_build: {
+					build_number: 5,
+					updated_at: "2026-01-01T00:00:00Z",
+					job: { started_at: started },
+				},
+			}) as unknown as Workspace;
+		expect(isOlderWorkspace(snap(undefined), snap("2026-01-01T00:00:03Z"))).toBe(true);
+		expect(isOlderWorkspace(snap("2026-01-01T00:00:03Z"), snap(undefined))).toBe(false);
+	});
+
+	it("blocks immutable parameters that already have a value", () => {
+		const region = param({ name: "region", mutable: false });
+		const cpu = param({ name: "cpu", mutable: true });
+		const fresh = param({ name: "fresh", mutable: false });
+		const previous = [
+			{ name: "region", value: "eu" },
+			{ name: "cpu", value: "2" },
+		];
+		expect(blockedParameters([region, cpu, fresh], previous).map((p) => p.name)).toEqual(["region"]);
+	});
+
+	it("keeps the mask flag of a dynamic parameter", () => {
+		const p = previewToParameter({
+			name: "token",
+			display_name: "",
+			description: "",
+			type: "string",
+			form_type: "input",
+			styling: { mask_input: true },
+			mutable: true,
+			default_value: { value: "", valid: false },
+			icon: "",
+			options: [],
+			validations: [],
+			required: false,
+			order: 0,
+			ephemeral: false,
+			value: { value: "", valid: false },
+			diagnostics: [],
+		} as never);
+		expect(p.mask_input).toBe(true);
+	});
+});
+
+describe("third review fixes", () => {
+	const { validateParameter: check, timeKey, isOlderWorkspace } =
+		jest.requireActual<typeof import("../model")>("../model");
+
+	it("rejects a stored list value whose option was removed", () => {
+		const ides = param({
+			name: "ides",
+			type: "list(string)",
+			options: [{ value: "GO" } as never, { value: "PY" } as never],
+		});
+		expect(check(ides, JSON.stringify(["GO"]))).toBeNull();
+		expect(check(ides, JSON.stringify(["GO", "RUBY"]))).toBe("Choose one of the options.");
+	});
+
+	it("orders times by microseconds, not only milliseconds", () => {
+		expect(timeKey("2026-01-01T00:00:00.123456Z") > timeKey("2026-01-01T00:00:00.123455Z")).toBe(true);
+		expect(timeKey("2026-01-01T00:00:01Z") > timeKey("2026-01-01T00:00:00.999999Z")).toBe(true);
+		const snap = (t: string) =>
+			({ latest_build: { build_number: 1, updated_at: t, job: {} } }) as unknown as Workspace;
+		expect(isOlderWorkspace(snap("2026-01-01T00:00:00.123455Z"), snap("2026-01-01T00:00:00.123456Z"))).toBe(true);
+	});
+});
+
+describe("retired list options", () => {
+	const { dropRetiredOptions } = jest.requireActual<typeof import("../model")>("../model");
+	it("drops retired values from editable list fields only", () => {
+		const ides = param({ name: "ides", type: "list(string)", mutable: true, options: [{ value: "GO" } as never] });
+		const fixed = param({ name: "fixed", type: "list(string)", mutable: false, options: [{ value: "GO" } as never] });
+		const values = { ides: JSON.stringify(["GO", "RUBY"]), fixed: JSON.stringify(["RUBY"]) };
+		expect(dropRetiredOptions([ides, fixed], values)).toEqual({
+			ides: JSON.stringify(["GO"]),
+			fixed: JSON.stringify(["RUBY"]),
+		});
+	});
+});

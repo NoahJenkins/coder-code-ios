@@ -27,8 +27,24 @@ Phase 2 (started):
   notification. The server side is coder-code PR #7. A server without it
   answers 404, and the app then skips push.
 
-Still to do in phase 2: a new-chat screen. Phase 3 adds Live Activities, the
-half-open posture, and Apple Pencil input.
+- New-chat sheet: workspace, built-in agent or harness, and the first message.
+
+Workspaces:
+
+- A Chats | Workspaces switch in the sidebar. The workspace list polls (fast
+  while a build runs), and an open workspace stays live with its watch socket.
+- Start, stop, restart, update (asks for new parameters when the new template
+  version needs them), retry, cancel a build, and activate a dormant
+  workspace.
+- Live build logs, apps (open in Safari), and the chats that use the
+  workspace.
+- Create a workspace from a template, with presets and build parameters.
+- Delete, after you type the workspace name.
+
+Appearance: the app follows the phone's light or dark mode. The half-circle
+button in the sidebar footer sets System, Light, or Dark for this app only.
+
+Phase 3 adds Live Activities, the half-open posture, and Apple Pencil input.
 
 ## Requirements
 
@@ -50,6 +66,19 @@ half-open posture, and Apple Pencil input.
   not get APNs tokens.
 
 Expo Go is not supported. The app needs a development build.
+
+## Patched dependencies
+
+`patches/` holds fixes for dependencies; `npm install` applies them with
+`patch-package`. Keep them until the fix is released upstream.
+
+- `react-native-screens` 4.30.1, split view inspector (iOS 26 and later):
+  - The inspector's touch handler is detached twice when the inspector moves
+    between a sheet and the split view. React Native asserts on that, so a
+    debug build crashed on fold, unfold, fold.
+  - UIKit keeps its own inspector visibility for the folded and unfolded
+    layouts. The patch applies the `showInspector` prop again after every
+    collapse and expand, so a closed Details panel stays closed.
 
 ## Develop
 
@@ -80,4 +109,5 @@ npm run sync-types -- <commit>   # or no argument to resync the pinned commit
 | `src/auth/` | OAuth2 sign-in and the session store (Keychain). |
 | `src/chat/` | Chat state: the stream reducer (`timeline.ts`), display rows, and hooks. |
 | `src/components/` | Screens and views. |
-| `src/layout/` | Split view state and the compact or regular layout class. |
+| `src/layout/` | Split view state, the compact or regular layout class, and `ColumnSafeArea`. |
+| `src/workspace/` | Workspace rules (`model.ts`: actions, app links, parameters) and hooks. |

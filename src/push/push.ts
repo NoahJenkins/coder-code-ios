@@ -13,6 +13,40 @@ import * as SecureStore from "expo-secure-store";
 import { ApiError, type CoderClient } from "@/api/client";
 
 const DEVICE_KEY = "coder.push.device.v1";
+/** Device rows that a sign-out could not delete, to retry at the next sign-in. */
+const PENDING_KEY = "coder.push.pending-deletes.v1";
+
+interface PendingDelete {
+	baseURL: string;
+	deviceId: string;
+}
+
+const readPending = async (): Promise<PendingDelete[]> => {
+	try {
+		return JSON.parse((await SecureStore.getItemAsync(PENDING_KEY)) ?? "[]") as PendingDelete[];
+	} catch {
+		return [];
+	}
+};
+
+const writePending = (pending: PendingDelete[]) =>
+	pending.length > 0
+		? SecureStore.setItemAsync(PENDING_KEY, JSON.stringify(pending))
+		: SecureStore.deleteItemAsync(PENDING_KEY);
+
+const samePending = (a: PendingDelete, b: PendingDelete) => a.baseURL === b.baseURL && a.deviceId === b.deviceId;
+
+/**
+ * Runs queue changes one at a time. Each change reads the current queue and
+ * writes it back, so two changes must not overlap: a retry that wrote back
+ * an older copy would erase an entry that sign-out added meanwhile.
+ */
+let queueLock: Promise<unknown> = Promise.resolve();
+const withQueue = <T,>(change: () => Promise<T>): Promise<T> => {
+	const run = queueLock.then(change);
+	queueLock = run.catch(() => undefined);
+	return run;
+};
 
 export interface PushDevice {
 	id: string;
@@ -45,7 +79,101 @@ const apnsEnvironment = async (): Promise<"sandbox" | "production"> => {
  * Asks for permission (once), gets the APNs token, and registers it. Safe to
  * call on every launch: the server updates the existing row.
  */
-export const registerForPush = async (client: CoderClient): Promise<PushRegistration> => {
+/**
+ * The registration that is running now, if any. Sign-out cancels it and
+ * waits for it before it cleans up, so a registration cannot finish (and
+ * save a device row) after the cleanup ran.
+ */
+let current: { cancelled: boolean; done: Promise<unknown> } | null = null;
+
+/**
+ * Increments at every sign-out. A registration started under an older
+ * generation stops, even one that starts after the sign-out began (for
+ * example after a pending-delete retry that was still running).
+ */
+let generation = 0;
+
+/** The generation to pass to `registerForPush`, read when the session starts. */
+export const pushGeneration = (): number => generation;
+
+/**
+ * Closes registration for the ending session, then waits for a running
+ * registration to settle. The generation changes before the first await, so
+ * nothing can start registering in between.
+ */
+/**
+ * The key for ordering registrations: the server's deployment ID, so every
+ * URL for one deployment shares one order. Null when it cannot be read; then
+ * registration waits for a later attempt instead of using a different key,
+ * which could put two sessions' POSTs in different orders.
+ */
+const deploymentIds = new Map<string, string>();
+const deploymentKey = async (client: CoderClient): Promise<string | null> => {
+	const known = deploymentIds.get(client.baseURL);
+	if (known) return known;
+	try {
+		const info = await client.request<{ deployment_id?: string }>("GET", "/api/v2/buildinfo");
+		if (info?.deployment_id) {
+			deploymentIds.set(client.baseURL, info.deployment_id);
+			return info.deployment_id;
+		}
+	} catch {
+		// Try again at the next attempt.
+	}
+	return null;
+};
+
+/** Registration POSTs per deployment, one after another in call order. */
+const postChains = new Map<string, Promise<unknown>>();
+const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => {
+	const run = (postChains.get(baseURL) ?? Promise.resolve()).then(post, post);
+	postChains.set(baseURL, run.catch(() => undefined));
+	return run;
+};
+
+/**
+ * How long sign-out waits for a running registration. The APNs token request
+ * can wait indefinitely without a network, so sign-out must not depend on it.
+ * A registration that finishes later queues its own row for deletion.
+ */
+const CANCEL_WAIT_MS = 3_000;
+
+export const cancelPushRegistration = async (): Promise<void> => {
+	generation++;
+	const running = current;
+	if (!running) return;
+	running.cancelled = true;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([
+		running.done.catch(() => undefined),
+		new Promise((resolve) => {
+			timer = setTimeout(resolve, CANCEL_WAIT_MS);
+		}),
+	]);
+	clearTimeout(timer);
+};
+
+export const registerForPush = (
+	client: CoderClient,
+	/** True after the session ended; registration then stops. */
+	cancelled: () => boolean = () => false,
+	/** The session's generation (`pushGeneration()` when it started). */
+	startGeneration: number = generation,
+): Promise<PushRegistration> => {
+	const run: { cancelled: boolean; done: Promise<unknown> } = { cancelled: false, done: Promise.resolve() };
+	const isCancelled = () => run.cancelled || cancelled() || startGeneration !== generation;
+	const done = registerOnce(client, isCancelled).finally(() => {
+		if (current === run) current = null;
+	});
+	run.done = done;
+	current = run;
+	return done;
+};
+
+const registerOnce = async (
+	client: CoderClient,
+	cancelled: () => boolean,
+): Promise<PushRegistration> => {
 	let permission = await Notifications.getPermissionsAsync();
 	if (permission.status !== "granted" && permission.canAskAgain) {
 		permission = await Notifications.requestPermissionsAsync({
@@ -53,24 +181,54 @@ export const registerForPush = async (client: CoderClient): Promise<PushRegistra
 		});
 	}
 	if (permission.status !== "granted") return { status: "denied" };
+	// The permission prompt can stay open across a sign-out. Do not register
+	// with APNs again after the sign-out unregistered.
+	if (cancelled()) return { status: "unavailable" };
 
 	let token: string;
 	try {
+		// Without a network, iOS can hold the token request until it connects.
+		// Wait for it: a late token still registers the session (the checks
+		// below stop an ended one), and sign-out never waits on this for more
+		// than CANCEL_WAIT_MS. Expo shares one native request across callers;
+		// that is harmless, because the token belongs to the app on this
+		// phone, not to an account.
 		token = (await Notifications.getDevicePushTokenAsync()).data as string;
 	} catch {
 		// The simulator without push support, or a build without the entitlement.
 		return { status: "unavailable" };
 	}
 
+	if (cancelled()) return { status: "unavailable" };
 	try {
-		const device = await client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", {
-			body: {
-				platform: "ios",
-				device_token: token,
-				bundle_id: Application.applicationId ?? "",
-				environment: await apnsEnvironment(),
-			},
+		const body = {
+			platform: "ios",
+			device_token: token,
+			bundle_id: Application.applicationId ?? "",
+			environment: await apnsEnvironment(),
+		};
+		// One registration POST at a time per deployment, across sessions. The
+		// server moves a token to whoever registers it last, so a late POST
+		// from a session that ended must not land after the next session's
+		// POST. Other deployments have their own rows and do not wait.
+		const key = await deploymentKey(client);
+		if (!key) return { status: "unavailable" };
+		const device = await serialPost(key, async () => {
+			if (cancelled()) return null;
+			return client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", { body });
 		});
+		if (!device) return { status: "unavailable" };
+		if (cancelled()) {
+			// The session ended while the POST ran (sign-out may not have
+			// waited for it). Queue the new row for deletion instead of
+			// keeping it.
+			const entry = { baseURL: client.baseURL, deviceId: device.id };
+			await withQueue(async () => {
+				const pending = await readPending();
+				if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
+			}).catch(() => undefined);
+			return { status: "unavailable" };
+		}
 		await SecureStore.setItemAsync(DEVICE_KEY, device.id);
 		return { status: "registered", device };
 	} catch (err) {
@@ -79,16 +237,70 @@ export const registerForPush = async (client: CoderClient): Promise<PushRegistra
 	}
 };
 
-/** Removes this device's registration, for sign-out. Errors are ignored. */
+/**
+ * Removes this device's registration on the server, for sign-out. When the
+ * server cannot be reached, `forgetPushOnDevice` keeps a record so the next
+ * sign-in to that deployment retries the delete.
+ */
 export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
 	if (!id) return;
 	try {
 		await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${id}`);
-	} catch {
-		// The device may already be gone. The server also removes tokens APNs rejects.
+		await SecureStore.deleteItemAsync(DEVICE_KEY);
+	} catch (err) {
+		// Already gone counts as done.
+		if (err instanceof ApiError && err.status === 404) await SecureStore.deleteItemAsync(DEVICE_KEY);
 	}
-	await SecureStore.deleteItemAsync(DEVICE_KEY);
+};
+
+/**
+ * Runs at every sign-out. It unregisters the app from APNs on this phone, so
+ * the old token stops working (Apple does not promise when; the server
+ * removes the row once APNs rejects the token). A device row that the server
+ * did not delete is kept as a pending delete for `baseURL`.
+ */
+export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> => {
+	const id = await SecureStore.getItemAsync(DEVICE_KEY).catch(() => null);
+	if (id && baseURL) {
+		const entry = { baseURL, deviceId: id };
+		await withQueue(async () => {
+			const pending = await readPending();
+			if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
+		}).catch(() => undefined);
+	}
+	try {
+		await Notifications.unregisterForNotificationsAsync();
+	} catch {
+		// Push was never set up (for example in the simulator).
+	}
+	await SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined);
+};
+
+/**
+ * Retries device deletes that an earlier sign-out to this deployment could
+ * not finish. A delete that the server refuses (the row belongs to another
+ * user, or is gone) is dropped: only that user could remove it.
+ */
+export const retryPendingDeletes = async (client: CoderClient, baseURL: string): Promise<void> => {
+	const mine = (await withQueue(readPending)).filter((p) => p.baseURL === baseURL);
+	const resolved: PendingDelete[] = [];
+	for (const p of mine) {
+		try {
+			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${p.deviceId}`);
+			resolved.push(p);
+		} catch (err) {
+			// Drop the entry only when the row is gone or belongs to another
+			// account (404). Keep it on network, auth, and server errors.
+			if (err instanceof ApiError && err.status === 404) resolved.push(p);
+		}
+	}
+	if (resolved.length === 0) return;
+	// Remove only what this retry resolved, from the queue as it is now.
+	await withQueue(async () => {
+		const now = await readPending();
+		await writePending(now.filter((e) => !resolved.some((r) => samePending(r, e))));
+	}).catch(() => undefined);
 };
 
 /** Reads the chat ID from a notification sent by coderd/apnspush. */

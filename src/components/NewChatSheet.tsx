@@ -12,53 +12,36 @@ import {
 	View,
 } from "react-native";
 
-import { createChat, getChatHarnesses, listMyWorkspaces } from "@/api/chats";
+import { createChat, getChatHarnesses } from "@/api/chats";
 import type { ChatHarnessOption, Workspace } from "@/api/typesGenerated";
+import { listWorkspaces } from "@/api/workspaces";
 import { useClient, useSession } from "@/auth/session";
 import { chatsQueryKey } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
+import { workspacesQueryKey } from "@/workspace/useWorkspaces";
+
+import { Choice } from "./Choice";
 
 /** The built-in Coder agent: no harness. */
 const BUILT_IN = "";
 
-function Choice({
-	label,
-	detail,
-	selected,
-	disabled,
-	onPress,
-}: {
-	label: string;
-	detail?: string;
-	selected: boolean;
-	disabled?: boolean;
-	onPress: () => void;
-}) {
-	return (
-		<Pressable
-			onPress={onPress}
-			disabled={disabled}
-			style={({ pressed }) => [styles.choice, selected && styles.choiceSelected, pressed && styles.pressed, disabled && styles.disabled]}
-			accessibilityRole="radio"
-			accessibilityState={{ selected, disabled }}
-		>
-			<View style={styles.choiceText}>
-				<Text style={styles.choiceLabel}>{label}</Text>
-				{detail ? <Text style={styles.choiceDetail}>{detail}</Text> : null}
-			</View>
-			{selected ? <Text style={styles.check}>✓</Text> : null}
-		</Pressable>
-	);
-}
-
 /** A sheet to start a chat: workspace, harness, and the first message. */
-export function NewChatSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+export function NewChatSheet({
+	visible,
+	onClose,
+	initialWorkspace = null,
+}: {
+	visible: boolean;
+	onClose: () => void;
+	/** Preselects a workspace, for example from the workspace screen. */
+	initialWorkspace?: Workspace | null;
+}) {
 	const client = useClient();
 	const { state } = useSession();
 	const queryClient = useQueryClient();
 	const { openChat } = useSplit();
-	const [workspace, setWorkspace] = useState<Workspace | null>(null);
+	const [workspace, setWorkspace] = useState<Workspace | null>(initialWorkspace);
 	const [harness, setHarness] = useState(BUILT_IN);
 	const [directory, setDirectory] = useState("");
 	const [prompt, setPrompt] = useState("");
@@ -66,8 +49,8 @@ export function NewChatSheet({ visible, onClose }: { visible: boolean; onClose: 
 	const [error, setError] = useState<string | null>(null);
 
 	const workspaces = useQuery({
-		queryKey: ["workspaces", "me"],
-		queryFn: ({ signal }) => listMyWorkspaces(client, signal),
+		queryKey: workspacesQueryKey,
+		queryFn: ({ signal }) => listWorkspaces(client, signal),
 		enabled: visible,
 	});
 	const harnesses = useQuery({
@@ -80,7 +63,7 @@ export function NewChatSheet({ visible, onClose }: { visible: boolean; onClose: 
 	const orgId = workspace?.organization_id ?? user?.organization_ids[0];
 
 	const reset = () => {
-		setWorkspace(null);
+		setWorkspace(initialWorkspace);
 		setHarness(BUILT_IN);
 		setDirectory("");
 		setPrompt("");
@@ -138,7 +121,7 @@ export function NewChatSheet({ visible, onClose }: { visible: boolean; onClose: 
 						)}
 					</Pressable>
 				</View>
-				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
 					<TextInput
 						style={styles.prompt}
 						value={prompt}
@@ -227,7 +210,7 @@ const styles = StyleSheet.create({
 		fontSize: 17,
 		padding: space.md,
 		borderRadius: 12,
-		backgroundColor: colors.background,
+		backgroundColor: colors.card,
 		color: colors.label,
 		textAlignVertical: "top",
 	},
@@ -238,25 +221,11 @@ const styles = StyleSheet.create({
 		color: colors.secondaryLabel,
 		textTransform: "uppercase",
 	},
-	choice: {
-		flexDirection: "row",
-		alignItems: "center",
-		minHeight: 48,
-		paddingHorizontal: space.md,
-		paddingVertical: space.sm,
-		borderRadius: 10,
-		backgroundColor: colors.background,
-	},
-	choiceSelected: { backgroundColor: colors.fill },
-	choiceText: { flex: 1, gap: 2 },
-	choiceLabel: { fontSize: 17, color: colors.label },
-	choiceDetail: { fontSize: 13, color: colors.secondaryLabel },
-	check: { fontSize: 17, color: colors.tint, fontWeight: "600" },
 	input: {
 		fontSize: 16,
 		padding: space.md,
 		borderRadius: 10,
-		backgroundColor: colors.background,
+		backgroundColor: colors.card,
 		color: colors.label,
 	},
 	spinner: { marginVertical: space.sm },

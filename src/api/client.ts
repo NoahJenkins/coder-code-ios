@@ -1,15 +1,31 @@
-import type { Response as CoderResponse } from "./typesGenerated";
+import type { Response as CoderResponse, ValidationError } from "./typesGenerated";
 
 /** An error from the Coder API, with the server's message when it sent one. */
 export class ApiError extends Error {
 	readonly status: number;
 	readonly detail?: string;
+	/** Field errors, for example build parameters that failed validation. */
+	readonly validations: readonly ValidationError[];
 
-	constructor(status: number, message: string, detail?: string) {
+	constructor(
+		status: number,
+		message: string,
+		detail?: string,
+		validations: readonly ValidationError[] = [],
+	) {
 		super(message);
 		this.name = "ApiError";
 		this.status = status;
 		this.detail = detail;
+		this.validations = validations;
+	}
+}
+
+/** Thrown for a request from a session that has signed out. Never retry it. */
+export class SessionEndedError extends Error {
+	constructor() {
+		super("Signed out.");
+		this.name = "SessionEndedError";
 	}
 }
 
@@ -39,16 +55,18 @@ export const buildURL = (baseURL: string, path: string, query?: Query): string =
 const readError = async (res: Response): Promise<ApiError> => {
 	let message = `Request failed with status ${res.status}`;
 	let detail: string | undefined;
+	let validations: readonly ValidationError[] = [];
 	try {
 		const body = (await res.json()) as Partial<CoderResponse> & {
 			error_description?: string;
 		};
 		message = body.message || body.error_description || message;
 		detail = body.detail;
+		validations = body.validations ?? [];
 	} catch {
 		// The body was not JSON. Keep the generic message.
 	}
-	return new ApiError(res.status, message, detail);
+	return new ApiError(res.status, message, detail, validations);
 };
 
 export class CoderClient {
@@ -61,7 +79,17 @@ export class CoderClient {
 	async request<T>(
 		method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
 		path: string,
-		options: { query?: Query; body?: unknown; signal?: AbortSignal } = {},
+		options: {
+			query?: Query;
+			body?: unknown;
+			signal?: AbortSignal;
+			/**
+			 * Resend after a 401 and a token refresh (default true). Set false
+			 * for requests that depend on state checked just before them, such
+			 * as workspace builds: the state can change during the refresh.
+			 */
+			replayAfterRefresh?: boolean;
+		} = {},
 	): Promise<T> {
 		const send = async (token: string) =>
 			fetch(buildURL(this.credentials.baseURL, path, options.query), {
@@ -81,6 +109,9 @@ export class CoderClient {
 		let res = await send(await this.credentials.getAccessToken());
 		if (res.status === 401) {
 			const token = await this.credentials.refreshAccessToken();
+			if (token && options.replayAfterRefresh === false) {
+				throw new ApiError(401, "Your sign-in was renewed. Try the action again.");
+			}
 			if (token) {
 				res = await send(token);
 			}

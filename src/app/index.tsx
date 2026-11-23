@@ -1,14 +1,18 @@
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text } from "react-native";
 
+import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
+import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
 
-/** The main column before a chat is selected (inner display only). */
-export default function NoChatSelected() {
+/** The main column before anything is selected (inner display only). */
+export default function NothingSelected() {
+	const { section } = useSplit();
+	const noun = section === "chats" ? "chat" : "workspace";
 	return (
-		<View style={styles.root}>
-			<Text style={styles.title}>No chat selected</Text>
-			<Text style={styles.body}>Choose a chat from the list.</Text>
-		</View>
+		<ColumnSafeArea edges={["left", "right"]} style={styles.root}>
+			<Text style={styles.title}>No {noun} selected</Text>
+			<Text style={styles.body}>Choose a {noun} from the list.</Text>
+		</ColumnSafeArea>
 	);
 }
 
