@@ -101,12 +101,22 @@ export const pushGeneration = (): number => generation;
  * registration to settle. The generation changes before the first await, so
  * nothing can start registering in between.
  */
+/**
+ * How long sign-out waits for a running registration. The APNs token request
+ * can wait indefinitely without a network, so sign-out must not depend on it.
+ * A registration that finishes later queues its own row for deletion.
+ */
+const CANCEL_WAIT_MS = 3_000;
+
 export const cancelPushRegistration = async (): Promise<void> => {
 	generation++;
 	const running = current;
 	if (!running) return;
 	running.cancelled = true;
-	await running.done.catch(() => undefined);
+	await Promise.race([
+		running.done.catch(() => undefined),
+		new Promise((resolve) => setTimeout(resolve, CANCEL_WAIT_MS)),
+	]);
 };
 
 export const registerForPush = (
@@ -159,6 +169,17 @@ const registerOnce = async (
 				environment: await apnsEnvironment(),
 			},
 		});
+		if (cancelled()) {
+			// The session ended while the POST ran (sign-out may not have
+			// waited for it). Queue the new row for deletion instead of
+			// keeping it.
+			const entry = { baseURL: client.baseURL, deviceId: device.id };
+			await withQueue(async () => {
+				const pending = await readPending();
+				if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
+			}).catch(() => undefined);
+			return { status: "unavailable" };
+		}
 		await SecureStore.setItemAsync(DEVICE_KEY, device.id);
 		return { status: "registered", device };
 	} catch (err) {

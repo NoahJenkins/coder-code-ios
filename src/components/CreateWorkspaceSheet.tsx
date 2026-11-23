@@ -148,6 +148,16 @@ function DetailsStep({
 		placeholderData: keepPreviousData,
 	});
 
+	if (dynamic && !ownerId && me.isError) {
+		return (
+			<View style={styles.retryBox}>
+				<Text style={styles.error}>Your account did not load: {(me.error as Error).message}</Text>
+				<Pressable onPress={() => void me.refetch()} accessibilityRole="button" hitSlop={8}>
+					<Text style={styles.link}>Try again</Text>
+				</Pressable>
+			</View>
+		);
+	}
 	const loading = form.isLoading || (dynamic && (!ownerId || evaluated.isLoading));
 	const loadError = form.error ?? (dynamic ? evaluated.error : null);
 	if (loading) return <ActivityIndicator style={styles.spinner} />;
@@ -356,6 +366,7 @@ export const sheetStyles = StyleSheet.create({
 	bold: { fontWeight: "600" },
 	content: { padding: space.lg, gap: space.sm, width: "100%", maxWidth: 640, alignSelf: "center" },
 	spinner: { marginVertical: space.lg },
+	retryBox: { gap: space.sm, alignItems: "flex-start" },
 	error: { fontSize: 15, color: colors.danger, marginTop: space.md },
 	primary: {
 		marginTop: space.xl,

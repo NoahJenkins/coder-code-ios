@@ -3,6 +3,7 @@ import { ActivityIndicator, KeyboardAvoidingView, Modal, Pressable, ScrollView, 
 
 import type { WorkspaceBuildParameter } from "@/api/typesGenerated";
 import {
+	dropRetiredOptions,
 	initialParameterValues,
 	type ParameterValues,
 	toBuildParameters,
@@ -26,7 +27,7 @@ function Body({
 	onSubmit: (values: WorkspaceBuildParameter[]) => void;
 }) {
 	const [values, setValues] = useState<ParameterValues>(() =>
-		initialParameterValues(request.ask, { previous: request.previous }),
+		dropRetiredOptions(request.ask, initialParameterValues(request.ask, { previous: request.previous })),
 	);
 	const [errors, setErrors] = useState<Record<string, string>>({});
 

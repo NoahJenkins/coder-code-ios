@@ -29,7 +29,10 @@ jest.mock("expo-application", () => ({
 const push = jest.requireActual<typeof import("../push")>("../push");
 
 const fakeClient = (handler: (method: string, path: string) => Promise<unknown>) =>
-	({ request: jest.fn((method: string, path: string) => handler(method, path)) }) as unknown as CoderClient;
+	({
+		baseURL: "https://coder.example.com",
+		request: jest.fn((method: string, path: string) => handler(method, path)),
+	}) as unknown as CoderClient;
 
 beforeEach(() => mockStore.clear());
 
@@ -119,5 +122,19 @@ describe("sign-out and push registration", () => {
 			{ baseURL: "https://a", deviceId: "new" },
 		]);
 	});
+
+	it("does not let a stuck APNs token request hold sign-out", async () => {
+		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
+		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+		const client = fakeClient(async () => ({ id: "never" }));
+		void push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 0));
+
+		const started = Date.now();
+		await push.cancelPushRegistration();
+		// Bounded by the cancel wait (3 s), not by the token request.
+		expect(Date.now() - started).toBeLessThan(5_000);
+		expect(client.request).not.toHaveBeenCalled();
+	}, 10_000);
 });
 

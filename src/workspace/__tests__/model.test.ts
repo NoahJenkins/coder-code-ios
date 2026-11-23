@@ -340,3 +340,16 @@ describe("third review fixes", () => {
 		expect(isOlderWorkspace(snap("2026-01-01T00:00:00.123455Z"), snap("2026-01-01T00:00:00.123456Z"))).toBe(true);
 	});
 });
+
+describe("retired list options", () => {
+	const { dropRetiredOptions } = jest.requireActual<typeof import("../model")>("../model");
+	it("drops retired values from editable list fields only", () => {
+		const ides = param({ name: "ides", type: "list(string)", mutable: true, options: [{ value: "GO" } as never] });
+		const fixed = param({ name: "fixed", type: "list(string)", mutable: false, options: [{ value: "GO" } as never] });
+		const values = { ides: JSON.stringify(["GO", "RUBY"]), fixed: JSON.stringify(["RUBY"]) };
+		expect(dropRetiredOptions([ides, fixed], values)).toEqual({
+			ides: JSON.stringify(["GO"]),
+			fixed: JSON.stringify(["RUBY"]),
+		});
+	});
+});

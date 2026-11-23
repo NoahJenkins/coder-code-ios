@@ -300,6 +300,27 @@ export const initialParameterValues = (
 	return values;
 };
 
+/**
+ * Drops list values whose option the template no longer offers, for fields
+ * the user can edit. The form shows only current options, so a retired value
+ * could not be removed otherwise. Immutable fields keep their value; the
+ * update preflight reports them.
+ */
+export const dropRetiredOptions = (
+	params: readonly TemplateVersionParameter[],
+	values: ParameterValues,
+): ParameterValues => {
+	const next = { ...values };
+	for (const p of params) {
+		if (!p.mutable || !isListParameter(p) || p.options.length === 0) continue;
+		const allowed = new Set(p.options.map((o) => o.value));
+		const current = parseList(next[p.name] ?? "");
+		const kept = current.filter((v) => allowed.has(v));
+		if (kept.length !== current.length) next[p.name] = JSON.stringify(kept);
+	}
+	return next;
+};
+
 /** True for list(string) parameters, whose value is a JSON array. */
 export const isListParameter = (param: TemplateVersionParameter): boolean =>
 	param.type === "list(string)";

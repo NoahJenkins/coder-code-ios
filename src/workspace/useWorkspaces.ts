@@ -57,6 +57,9 @@ export const mergeWorkspace = (list: WorkspacesResponse, ws: Workspace): Workspa
  */
 export const storeWorkspace = (queryClient: QueryClient, ws: Workspace) => {
 	if (ws.latest_build.status === "deleted") {
+		// Keep deletion records for the whole session (the query client is
+		// per session), so a slow poll can never bring a workspace back.
+		queryClient.setQueryDefaults(deletedQueryKey, { gcTime: Infinity, staleTime: Infinity });
 		queryClient.setQueryData<Record<string, Workspace>>(deletedQueryKey, (prev) => ({ ...prev, [ws.id]: ws }));
 	}
 	queryClient.setQueryData<Workspace>(workspaceQueryKey(ws.id), (prev) =>
@@ -211,7 +214,17 @@ export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean
 const waitForBuild = async (client: CoderClient, workspaceId: string, build: WorkspaceBuild): Promise<Workspace> => {
 	const deadline = Date.now() + 15 * 60_000;
 	for (;;) {
-		const ws = await getWorkspace(client, workspaceId);
+		let ws: Workspace;
+		try {
+			ws = await getWorkspace(client, workspaceId);
+		} catch (err) {
+			// A network error or a 5xx/429 is temporary: keep checking the same
+			// build until the deadline. Other errors (403, 404) stop.
+			const temporary = !(err instanceof ApiError) || err.status >= 500 || err.status === 429;
+			if (!temporary || Date.now() > deadline) throw err;
+			await new Promise((r) => setTimeout(r, 3_000));
+			continue;
+		}
 		if (ws.latest_build.id !== build.id) {
 			throw new Error("Another build started on this workspace. Check it, then try again.");
 		}
@@ -303,8 +316,12 @@ export const useWorkspaceActions = () => {
 					return;
 				}
 			}
-			const wasRunning = ws.latest_build.status === "running";
-			await stopAndWait(ws);
+			// Work from the current state, not the snapshot the form was opened
+			// with: after a rejected start the workspace is already stopped, and
+			// a retry must not send a second stop.
+			const now = await getWorkspace(client, ws.id);
+			const wasRunning = now.latest_build.status === "running";
+			await stopAndWait(now);
 			try {
 				await createWorkspaceBuild(client, ws.id, {
 					transition: "start",
