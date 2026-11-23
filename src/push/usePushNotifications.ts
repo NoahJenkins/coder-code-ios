@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import { useClient } from "@/auth/session";
 import { useSplit } from "@/layout/split";
 
-import { chatIdFromNotification, registerForPush } from "./push";
+import { chatIdFromNotification, registerForPush, retryPendingDeletes } from "./push";
 
 /**
  * Registers for push after sign-in, opens the chat when the user taps a
@@ -36,9 +36,16 @@ export const usePushNotifications = () => {
 	}, []);
 
 	useEffect(() => {
-		registerForPush(client).catch(() => {
+		let cancelled = false;
+		void (async () => {
+			await retryPendingDeletes(client, client.baseURL).catch(() => undefined);
+			if (!cancelled) await registerForPush(client, () => cancelled);
+		})().catch(() => {
 			// Push is optional. The app works without it.
 		});
+		return () => {
+			cancelled = true;
+		};
 	}, [client]);
 
 	useEffect(() => {

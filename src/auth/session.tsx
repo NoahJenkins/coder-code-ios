@@ -163,12 +163,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 	const nextId = useRef(1);
 
 	const signOut = useCallback(async () => {
+		const baseURL = liveRef.current?.baseURL ?? null;
 		liveRef.current?.end();
 		liveRef.current = null;
 		await save(null);
 		// Also covers sign-outs that cannot reach the server, such as after an
-		// authentication failure: the APNs token stops working.
-		await forgetPushOnDevice();
+		// authentication failure: APNs unregisters on the phone, and the server
+		// delete is retried at the next sign-in to this deployment.
+		await forgetPushOnDevice(baseURL);
 		setState({ status: "signedOut" });
 	}, []);
 
@@ -193,6 +195,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			const stored = await load();
 			if (cancelled) return;
 			if (!stored) {
+				setState({ status: "signedOut" });
+				return;
+			}
+			// A session saved by an older version can have a URL that the
+			// current rules refuse (plain http:// to a remote host). Never send
+			// its token; sign out instead.
+			let urlOK = false;
+			try {
+				urlOK = normalizeDeploymentURL(stored.baseURL) === stored.baseURL;
+			} catch {
+				urlOK = false;
+			}
+			if (!urlOK) {
+				await save(null);
 				setState({ status: "signedOut" });
 				return;
 			}

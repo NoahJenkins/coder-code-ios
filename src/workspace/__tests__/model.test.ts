@@ -266,3 +266,54 @@ describe("review fixes", () => {
 		expect(previewErrors([preview])).toEqual({ ides: "Pick at least one." });
 	});
 });
+
+describe("second review fixes", () => {
+	const { isOlderWorkspace, blockedParameters, previewToParameter } =
+		jest.requireActual<typeof import("../model")>("../model");
+
+	it("treats a job that started later as newer, with equal build timestamps", () => {
+		const snap = (started?: string) =>
+			({
+				latest_build: {
+					build_number: 5,
+					updated_at: "2026-01-01T00:00:00Z",
+					job: { started_at: started },
+				},
+			}) as unknown as Workspace;
+		expect(isOlderWorkspace(snap(undefined), snap("2026-01-01T00:00:03Z"))).toBe(true);
+		expect(isOlderWorkspace(snap("2026-01-01T00:00:03Z"), snap(undefined))).toBe(false);
+	});
+
+	it("blocks immutable parameters that already have a value", () => {
+		const region = param({ name: "region", mutable: false });
+		const cpu = param({ name: "cpu", mutable: true });
+		const fresh = param({ name: "fresh", mutable: false });
+		const previous = [
+			{ name: "region", value: "eu" },
+			{ name: "cpu", value: "2" },
+		];
+		expect(blockedParameters([region, cpu, fresh], previous).map((p) => p.name)).toEqual(["region"]);
+	});
+
+	it("keeps the mask flag of a dynamic parameter", () => {
+		const p = previewToParameter({
+			name: "token",
+			display_name: "",
+			description: "",
+			type: "string",
+			form_type: "input",
+			styling: { mask_input: true },
+			mutable: true,
+			default_value: { value: "", valid: false },
+			icon: "",
+			options: [],
+			validations: [],
+			required: false,
+			order: 0,
+			ephemeral: false,
+			value: { value: "", valid: false },
+			diagnostics: [],
+		} as never);
+		expect(p.mask_input).toBe(true);
+	});
+});

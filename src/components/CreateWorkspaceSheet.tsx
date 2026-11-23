@@ -150,6 +150,17 @@ function DetailsStep({
 		? (evaluated.data?.parameters ?? []).map(previewToParameter)
 		: form.data.parameters;
 	const serverErrors = dynamic ? previewErrors(evaluated.data?.parameters ?? []) : {};
+	// Create waits until the server checked the current values: a dynamic
+	// template can add a required field after a change.
+	const evaluating = dynamic && (inputs !== JSON.stringify(chosen) || evaluated.isFetching);
+	const evaluationErrors = dynamic
+		? [
+				...(evaluated.error ? [(evaluated.error as Error).message] : []),
+				...(evaluated.data?.diagnostics ?? [])
+					.filter((d) => d.severity === "error")
+					.map((d) => d.detail || d.summary),
+			]
+		: [];
 	const shownServerErrors = Object.fromEntries(
 		Object.entries(serverErrors).filter(([n]) => attempted || n in edited),
 	);
@@ -157,12 +168,17 @@ function DetailsStep({
 	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...chosen };
 
 	const submit = async () => {
+		if (evaluating) return;
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
 		const paramErrors = { ...serverErrors, ...validateParameters(parameters, values) };
 		setNameError(nameErr);
 		setErrors(paramErrors);
 		setError(null);
+		if (evaluationErrors.length > 0) {
+			setError(evaluationErrors.join(" "));
+			return;
+		}
 		if (nameErr || Object.keys(paramErrors).length > 0) {
 			setError("Fix the marked fields.");
 			return;
@@ -243,14 +259,22 @@ function DetailsStep({
 					/>
 				</>
 			) : null}
+			{evaluationErrors.length > 0 && !error ? (
+				<Text style={styles.error}>{evaluationErrors.join(" ")}</Text>
+			) : null}
 			{error ? <Text style={styles.error}>{error}</Text> : null}
 			<Pressable
 				onPress={() => void submit()}
-				disabled={busy}
-				style={({ pressed }) => [styles.primary, (pressed || busy) && styles.primaryPressed]}
+				disabled={busy || evaluating}
+				style={({ pressed }) => [styles.primary, (pressed || busy || evaluating) && styles.primaryPressed]}
 				accessibilityRole="button"
+				accessibilityState={{ disabled: busy || evaluating, busy: busy || evaluating }}
 			>
-				{busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Create workspace</Text>}
+				{busy || evaluating ? (
+					<ActivityIndicator color="#fff" />
+				) : (
+					<Text style={styles.primaryText}>Create workspace</Text>
+				)}
 			</Pressable>
 		</>
 	);

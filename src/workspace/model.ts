@@ -113,17 +113,25 @@ export const ACTION_LABELS: Record<WorkspaceAction, string> = {
 export const isFailedDelete = (ws: Workspace): boolean =>
 	ws.latest_build.status === "failed" && ws.latest_build.transition === "delete";
 
+/** The latest moment a build or its job changed. */
+const buildProgress = (ws: Workspace): number => {
+	const b = ws.latest_build;
+	const stamps = [b.updated_at, b.job?.started_at, b.job?.completed_at, b.job?.canceled_at];
+	return Math.max(...stamps.map((t) => (t ? new Date(t).getTime() : 0)));
+};
+
 /**
  * True when `candidate` is an older snapshot than `current`: an earlier
- * build, or the same build last updated earlier. A slow REST response must
- * not replace a newer watch event. Equal snapshots count as current, because
- * workspace fields such as `outdated` change without a new build.
+ * build, or the same build at an earlier point (the job started, finished,
+ * or was canceled later in `current`). A slow REST response must not replace
+ * a newer watch event. Equal snapshots count as current, because workspace
+ * fields such as `outdated` change without a new build.
  */
 export const isOlderWorkspace = (candidate: Workspace, current: Workspace): boolean => {
 	const a = candidate.latest_build;
 	const b = current.latest_build;
 	if (a.build_number !== b.build_number) return a.build_number < b.build_number;
-	return new Date(a.updated_at).getTime() < new Date(b.updated_at).getTime();
+	return buildProgress(candidate) < buildProgress(current);
 };
 
 /** The template version a plain start or restart builds. */
@@ -238,6 +246,21 @@ export const defaultWorkspaceName = (templateName: string, random = Math.random)
 // Build parameters
 
 export type ParameterValues = Record<string, string>;
+
+/** A form field. Dynamic parameters can ask to mask the input (a secret). */
+export type FormParameter = TemplateVersionParameter & { mask_input?: boolean };
+
+/**
+ * Parameters in `ask` that the user cannot fix: immutable ones that already
+ * have a value. An update that needs them would fail after the stop.
+ */
+export const blockedParameters = (
+	ask: readonly TemplateVersionParameter[],
+	previous: readonly WorkspaceBuildParameter[],
+): TemplateVersionParameter[] => {
+	const has = new Set(previous.map((p) => p.name));
+	return ask.filter((p) => !p.mutable && has.has(p.name));
+};
 
 /** Parameter names that the preset sets. The form locks these. */
 export const presetParameterNames = (preset: Preset | null | undefined): Set<string> =>
@@ -368,9 +391,10 @@ export const parametersToAsk = (
  * Converts a dynamic parameter (from `dynamic-parameters/evaluate`) to the
  * classic shape that the parameter form uses.
  */
-export const previewToParameter = (p: PreviewParameter): TemplateVersionParameter => {
+export const previewToParameter = (p: PreviewParameter): FormParameter => {
 	const v = p.validations[0];
 	return {
+		mask_input: p.styling?.mask_input ?? false,
 		name: p.name,
 		display_name: p.display_name || undefined,
 		description: p.description,

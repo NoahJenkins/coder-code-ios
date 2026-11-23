@@ -15,14 +15,16 @@ import type {
 } from "./typesGenerated";
 
 const PAGE_SIZE = 100;
-/** A safety stop. Far more than one person uses. */
-const MAX_WORKSPACES = 2_000;
+/** A safety stop against a server that keeps returning full pages. */
+const MAX_PAGES = 1_000;
 
 /** All of the user's workspaces, page by page. */
 export const listWorkspaces = async (client: CoderClient, signal?: AbortSignal): Promise<WorkspacesResponse> => {
 	const workspaces: Workspace[] = [];
 	let count = 0;
+	let pages = 0;
 	do {
+		pages++;
 		const page = await client.request<WorkspacesResponse>("GET", "/api/v2/workspaces", {
 			query: { q: "owner:me", limit: PAGE_SIZE, offset: workspaces.length },
 			signal,
@@ -30,7 +32,7 @@ export const listWorkspaces = async (client: CoderClient, signal?: AbortSignal):
 		count = page.count;
 		workspaces.push(...page.workspaces);
 		if (page.workspaces.length < PAGE_SIZE) break;
-	} while (workspaces.length < count && workspaces.length < MAX_WORKSPACES);
+	} while (workspaces.length < count && pages < MAX_PAGES);
 	return { workspaces, count };
 };
 

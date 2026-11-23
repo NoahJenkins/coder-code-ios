@@ -44,11 +44,14 @@ export function ColumnSafeArea({
 				paddingLeft: edges.includes("left") ? insets.left : 0,
 			}
 		: null;
-	// The outer view paints the background under the insets too.
+	// The outer view sizes the column and paints the background under the
+	// insets. The inner view gets the caller's layout (alignment, gap,
+	// padding), inside the insets.
+	const { backgroundColor, flex, ...layout } = StyleSheet.flatten(style) ?? {};
 	return (
-		<View style={style}>
+		<View style={{ flex: flex ?? 1, backgroundColor }}>
 			<ColumnSafeAreaView edges={columnEdges} style={styles.fill}>
-				<View style={[styles.fill, windowPadding]}>{children}</View>
+				<View style={[styles.fill, layout, windowPadding]}>{children}</View>
 			</ColumnSafeAreaView>
 		</View>
 	);

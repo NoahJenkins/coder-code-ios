@@ -1,8 +1,7 @@
 import { StyleSheet, Switch, Text, TextInput, View } from "react-native";
 
-import type { TemplateVersionParameter } from "@/api/typesGenerated";
 import { colors, space } from "@/theme";
-import { isListParameter, type ParameterValues, parseList } from "@/workspace/model";
+import { type FormParameter, isListParameter, type ParameterValues, parseList } from "@/workspace/model";
 
 import { Choice, formStyles } from "./Choice";
 
@@ -13,7 +12,7 @@ function Field({
 	locked,
 	onChange,
 }: {
-	param: TemplateVersionParameter;
+	param: FormParameter;
 	value: string;
 	error?: string;
 	locked: boolean;
@@ -94,7 +93,10 @@ function Field({
 				placeholder={param.default_value || undefined}
 				placeholderTextColor={colors.tertiaryLabel}
 				keyboardType={param.type === "number" ? "numbers-and-punctuation" : "default"}
-				multiline={multiline}
+				multiline={multiline && !param.mask_input}
+				// A masked parameter is a secret: hide it and keep it out of autofill.
+				secureTextEntry={param.mask_input}
+				textContentType={param.mask_input ? "oneTimeCode" : undefined}
 				editable={!locked}
 				autoCapitalize="none"
 				autoCorrect={false}
@@ -128,7 +130,7 @@ export function ParameterForm({
 	locked = new Set(),
 	onChange,
 }: {
-	parameters: readonly TemplateVersionParameter[];
+	parameters: readonly FormParameter[];
 	values: ParameterValues;
 	errors: Record<string, string>;
 	/** Names that a preset sets. */

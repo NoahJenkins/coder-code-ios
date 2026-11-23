@@ -86,16 +86,39 @@ const clientKey = (baseURL: string) =>
 	`coder.oauth.client.${baseURL.replace(/[^A-Za-z0-9.-]/g, "_")}`;
 
 /**
+ * True unless the server says the client does not exist. coderd answers an
+ * authorization request for an unknown client with `401 invalid_client`
+ * before any sign-in page. A network error counts as "exists", so it never
+ * throws away a good saved client.
+ */
+export const clientExists = async (discovery: DiscoveryDocument, clientId: string): Promise<boolean> => {
+	if (!discovery.authorizationEndpoint) return true;
+	const url = new URL(discovery.authorizationEndpoint);
+	url.searchParams.set("client_id", clientId);
+	url.searchParams.set("response_type", "code");
+	url.searchParams.set("redirect_uri", REDIRECT_URI);
+	try {
+		const res = await fetch(url.toString(), { headers: { Accept: "application/json" } });
+		if (res.status !== 401) return true;
+		const body = (await res.json().catch(() => ({}))) as { error?: string };
+		return body.error !== "invalid_client";
+	} catch {
+		return true;
+	}
+};
+
+/**
  * Returns this app's OAuth2 client ID for a deployment. The first sign-in
  * registers the client and saves its ID, so later sign-ins work even after
- * an admin turns dynamic client registration off again.
+ * an admin turns dynamic client registration off again. A saved client that
+ * the server deleted is registered again.
  */
 export const getOrRegisterClient = async (
 	discovery: DiscoveryDocument,
 	baseURL: string,
 ): Promise<{ clientId: string; saved: boolean }> => {
 	const saved = await SecureStore.getItemAsync(clientKey(baseURL));
-	if (saved) return { clientId: saved, saved: true };
+	if (saved && (await clientExists(discovery, saved))) return { clientId: saved, saved: true };
 	const clientId = await registerClient(discovery);
 	await SecureStore.setItemAsync(clientKey(baseURL), clientId);
 	return { clientId, saved: false };

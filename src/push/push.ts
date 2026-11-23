@@ -13,6 +13,26 @@ import * as SecureStore from "expo-secure-store";
 import { ApiError, type CoderClient } from "@/api/client";
 
 const DEVICE_KEY = "coder.push.device.v1";
+/** Device rows that a sign-out could not delete, to retry at the next sign-in. */
+const PENDING_KEY = "coder.push.pending-deletes.v1";
+
+interface PendingDelete {
+	baseURL: string;
+	deviceId: string;
+}
+
+const readPending = async (): Promise<PendingDelete[]> => {
+	try {
+		return JSON.parse((await SecureStore.getItemAsync(PENDING_KEY)) ?? "[]") as PendingDelete[];
+	} catch {
+		return [];
+	}
+};
+
+const writePending = (pending: PendingDelete[]) =>
+	pending.length > 0
+		? SecureStore.setItemAsync(PENDING_KEY, JSON.stringify(pending))
+		: SecureStore.deleteItemAsync(PENDING_KEY);
 
 export interface PushDevice {
 	id: string;
@@ -45,7 +65,11 @@ const apnsEnvironment = async (): Promise<"sandbox" | "production"> => {
  * Asks for permission (once), gets the APNs token, and registers it. Safe to
  * call on every launch: the server updates the existing row.
  */
-export const registerForPush = async (client: CoderClient): Promise<PushRegistration> => {
+export const registerForPush = async (
+	client: CoderClient,
+	/** True after the session ended; registration then stops. */
+	cancelled: () => boolean = () => false,
+): Promise<PushRegistration> => {
 	let permission = await Notifications.getPermissionsAsync();
 	if (permission.status !== "granted" && permission.canAskAgain) {
 		permission = await Notifications.requestPermissionsAsync({
@@ -53,6 +77,9 @@ export const registerForPush = async (client: CoderClient): Promise<PushRegistra
 		});
 	}
 	if (permission.status !== "granted") return { status: "denied" };
+	// The permission prompt can stay open across a sign-out. Do not register
+	// with APNs again after the sign-out unregistered.
+	if (cancelled()) return { status: "unavailable" };
 
 	let token: string;
 	try {
@@ -62,6 +89,7 @@ export const registerForPush = async (client: CoderClient): Promise<PushRegistra
 		return { status: "unavailable" };
 	}
 
+	if (cancelled()) return { status: "unavailable" };
 	try {
 		const device = await client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", {
 			body: {
@@ -80,34 +108,64 @@ export const registerForPush = async (client: CoderClient): Promise<PushRegistra
 };
 
 /**
- * Removes this device's registration on the server, for sign-out. Errors are
- * ignored: `forgetPushOnDevice` (run by every sign-out) makes the APNs token
- * invalid anyway.
+ * Removes this device's registration on the server, for sign-out. When the
+ * server cannot be reached, `forgetPushOnDevice` keeps a record so the next
+ * sign-in to that deployment retries the delete.
  */
 export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
 	if (!id) return;
 	try {
 		await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${id}`);
-	} catch {
-		// Offline, or the device is already gone.
+		await SecureStore.deleteItemAsync(DEVICE_KEY);
+	} catch (err) {
+		// Already gone counts as done.
+		if (err instanceof ApiError && err.status === 404) await SecureStore.deleteItemAsync(DEVICE_KEY);
 	}
 };
 
 /**
- * Unregisters the app from APNs on this phone and forgets the device row ID.
- * The old APNs token stops working, so the server's next push for it fails
- * with 410 and the server removes the row. This covers a sign-out that could
- * not reach the server (offline, or after an authentication failure). The next
- * sign-in registers a new token.
+ * Runs at every sign-out. It unregisters the app from APNs on this phone, so
+ * the old token stops working (Apple does not promise when; the server
+ * removes the row once APNs rejects the token). A device row that the server
+ * did not delete is kept as a pending delete for `baseURL`.
  */
-export const forgetPushOnDevice = async (): Promise<void> => {
+export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> => {
+	const id = await SecureStore.getItemAsync(DEVICE_KEY).catch(() => null);
+	if (id && baseURL) {
+		const pending = await readPending();
+		if (!pending.some((p) => p.baseURL === baseURL && p.deviceId === id)) {
+			await writePending([...pending, { baseURL, deviceId: id }]).catch(() => undefined);
+		}
+	}
 	try {
 		await Notifications.unregisterForNotificationsAsync();
 	} catch {
 		// Push was never set up (for example in the simulator).
 	}
 	await SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined);
+};
+
+/**
+ * Retries device deletes that an earlier sign-out to this deployment could
+ * not finish. A delete that the server refuses (the row belongs to another
+ * user, or is gone) is dropped: only that user could remove it.
+ */
+export const retryPendingDeletes = async (client: CoderClient, baseURL: string): Promise<void> => {
+	const pending = await readPending();
+	const keep: PendingDelete[] = [];
+	for (const p of pending) {
+		if (p.baseURL !== baseURL) {
+			keep.push(p);
+			continue;
+		}
+		try {
+			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${p.deviceId}`);
+		} catch (err) {
+			if (!(err instanceof ApiError)) keep.push(p);
+		}
+	}
+	await writePending(keep).catch(() => undefined);
 };
 
 /** Reads the chat ID from a notification sent by coderd/apnspush. */
