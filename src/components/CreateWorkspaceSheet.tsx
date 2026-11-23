@@ -185,13 +185,29 @@ function DetailsStep({
 	const locked = presetParameterNames(preset);
 	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...chosen };
 
+	// A field that masks its input never shows error text, which can quote
+	// the value. Saved errors are redacted when they are saved, so a later
+	// change of the field's masking cannot reveal them.
+	const redact = (found: Record<string, string>) =>
+		Object.fromEntries(
+			Object.entries(found).map(([n, e]) => [
+				n,
+				(parameters.find((p) => p.name === n) as FormParameter | undefined)?.mask_input ? "The value is not valid." : e,
+			]),
+		);
+	// A preset changes values, so earlier errors no longer apply.
+	const choosePreset = (id: string | null) => {
+		setPresetId(id);
+		setErrors({});
+	};
+
 	const submit = async () => {
 		if (evaluating) return;
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
 		const paramErrors = { ...serverErrors, ...validateParameters(parameters, values) };
 		setNameError(nameErr);
-		setErrors(paramErrors);
+		setErrors(redact(paramErrors));
 		setError(null);
 		if (evaluationErrors.length > 0) {
 			setError(evaluationErrors.join(" "));
@@ -219,7 +235,7 @@ function DetailsStep({
 					if (v.field === "name") setNameError(v.detail);
 					else next[v.field] = v.detail;
 				}
-				setErrors(next);
+				setErrors(redact(next));
 			}
 			setError(err instanceof Error ? err.message : "The workspace was not created.");
 		} finally {
@@ -246,14 +262,14 @@ function DetailsStep({
 			{presets.length > 0 ? (
 				<>
 					<Text style={formStyles.section}>Preset</Text>
-					<Choice label="None" selected={!preset} onPress={() => setPresetId(null)} />
+					<Choice label="None" selected={!preset} onPress={() => choosePreset(null)} />
 					{presets.map((p) => (
 						<Choice
 							key={p.ID}
 							label={p.Name}
 							detail={p.Description || undefined}
 							selected={preset?.ID === p.ID}
-							onPress={() => setPresetId(p.ID)}
+							onPress={() => choosePreset(p.ID)}
 						/>
 					))}
 				</>
@@ -265,16 +281,7 @@ function DetailsStep({
 					<ParameterForm
 						parameters={parameters}
 						values={values}
-						// A field that masks its input never shows error text,
-						// which can quote the value.
-						errors={Object.fromEntries(
-							Object.entries({ ...shownServerErrors, ...errors }).map(([n, e]) => [
-								n,
-								(parameters.find((p) => p.name === n) as FormParameter | undefined)?.mask_input
-									? "The value is not valid."
-									: e,
-							]),
-						)}
+						errors={{ ...redact(shownServerErrors), ...errors }}
 						locked={locked}
 						onChange={(n, v) => {
 							setEdited((prev) => ({ ...prev, [n]: v }));

@@ -30,6 +30,7 @@ import {
 	type BuildSimulation,
 	blockedParameters,
 	type Evaluate,
+	hasValue,
 	isOlderWorkspace,
 	isTransitioning,
 	type ParameterValues,
@@ -446,10 +447,36 @@ export const useWorkspaceActions = () => {
 				sim: BuildSimulation,
 				draft?: ParameterValues,
 			): Error | null => {
-				const ask = sim.parameters.filter((p) => p.name in sim.errors).map(previewToParameter);
+				const ask = sim.parameters.filter((p) => hasValue(sim.errors, p.name)).map(previewToParameter);
 				openForm(at, asBuildParameters(baseline), ask, draft);
-				const blocked = ask.filter((p) => !p.mutable && p.name in baseline);
+				const blocked = ask.filter((p) => !p.mutable && hasValue(baseline, p.name));
 				return blocked.length > 0 ? keepOpenBlocked(blocked) : null;
+			};
+			// Edits that a start would not apply: their field is gone, or is
+			// fixed with another value. Known only from a complete render.
+			const lostEdits = (sim: BuildSimulation, baseline: ParameterValues, draft: ParameterValues) => {
+				if (!sim.complete) return [];
+				const byName = new Map(sim.parameters.map((p) => [p.name, p]));
+				return Object.keys(draft).filter((n) => {
+					const p = byName.get(n);
+					return !p || (!p.mutable && hasValue(baseline, n) && baseline[n] !== draft[n]);
+				});
+			};
+			// Simulates the start of a dynamic template with the form's edits
+			// on `at`; opens the form again when it would fail or lose an edit.
+			const checkDraft = async (
+				at: Workspace,
+				baseline: ParameterValues,
+				draft: ParameterValues,
+				prefix: string,
+			): Promise<void> => {
+				const sim = await simulateBuild(evaluate, targetVersion, baseline, draft);
+				const lost = lostEdits(sim, baseline, draft);
+				if (!sim.failed && lost.length === 0) return;
+				const blocked = openDynamic(at, baseline, sim, draft);
+				throw new Error(
+					`${prefix}${blocked ? blocked.message : "The new version needs other values. Check them, then update again."}`,
+				);
 			};
 			// What the new version needs, from one snapshot. A classic
 			// template's rules are static, so the app checks them. A dynamic
@@ -500,7 +527,11 @@ export const useWorkspaceActions = () => {
 				// A classic template's mutability is static. A dynamic
 				// template's can depend on the owner and other values; the
 				// form showed the evaluated one, and coderd enforces it.
-				if (!isDynamic(now)) {
+				if (isDynamic(now)) {
+					// The form checked its last result, but rules can depend on
+					// things that changed since (for example the owner's groups).
+					await checkDraft(now, await startBaseline(now, previous), toValueMap(values), "");
+				} else {
 					const prev = new Map(previous.map((p) => [p.name, p.value]));
 					const changedImmutable = parameters.filter(
 						(p) =>
@@ -534,6 +565,13 @@ export const useWorkspaceActions = () => {
 						: "The template's parameter settings changed. Check the values, then update again.",
 				);
 			}
+			// A form pins the version it showed. If another version became
+			// active meanwhile, update to that one instead: start the update
+			// again, so its parameters are checked.
+			if (values && (await getTemplate(client, ws.template_id)).active_version_id !== targetVersion) {
+				setParameterRequest(null);
+				throw new Error("A newer template version became active. Tap Update again to use it.");
+			}
 			// Decide from this final snapshot: the same build can have moved on
 			// (for example from starting to running) since the first read.
 			if (isTransitioning(latest.latest_build.status)) {
@@ -548,30 +586,42 @@ export const useWorkspaceActions = () => {
 			if (stopBuildId) {
 				// Check again after the stop: another client or an admin can act
 				// while it runs, and the stop's own values are now known.
-				const stopped = await getWorkspace(client, ws.id);
-				const stoppedPrevious = await getBuildParameters(client, stopped.latest_build.id);
-				if (stopped.latest_build.id !== stopBuildId || isDynamic(stopped) !== isDynamic(latest)) {
+				const stopped = "The workspace stopped, but the new version did not start. ";
+				const unchanged = (at: Workspace) =>
+					at.latest_build.id === stopBuildId && isDynamic(at) === isDynamic(latest);
+				let at: Workspace;
+				let atPrevious: WorkspaceBuildParameter[];
+				try {
+					at = await getWorkspace(client, ws.id);
+					atPrevious = await getBuildParameters(client, at.latest_build.id);
+					if (unchanged(at) && isDynamic(at)) await checkDraft(at, toValueMap(atPrevious), draft, stopped);
+				} catch (err) {
+					if (err instanceof Error && err.message.startsWith(stopped)) throw err;
+					// A read failed. Keep the form and its values, tied to this
+					// update's stop, so the next tap checks again from there.
+					setParameterRequest((r) => (r ? { ...r, buildId: stopBuildId, draft } : r));
+					throw new Error(
+						`${stopped}A check after the stop failed: ${err instanceof Error ? err.message : "unknown error"}. Tap Update to try again.`,
+					);
+				}
+				// The evaluations take time; read again right before the start.
+				const ready = unchanged(at) ? await getWorkspace(client, ws.id) : at;
+				if (!unchanged(ready)) {
 					let blocked = "";
 					if (values) {
 						try {
-							blocked = (await check(stopped, stoppedPrevious, true)).blockedError?.message ?? "";
+							const readyPrevious =
+								ready.latest_build.id === at.latest_build.id
+									? atPrevious
+									: await getBuildParameters(client, ready.latest_build.id);
+							blocked = (await check(ready, readyPrevious, true)).blockedError?.message ?? "";
 						} catch {
 							setParameterRequest(null);
 						}
 					}
 					throw new Error(
-						`The workspace stopped, but it changed meanwhile, so the new version did not start. ${blocked ? `${blocked} ` : ""}Check it, then update again.`,
+						`${stopped}The workspace changed meanwhile. ${blocked ? `${blocked} ` : ""}Check it, then update again.`,
 					);
-				}
-				if (isDynamic(stopped)) {
-					const baseline = toValueMap(stoppedPrevious);
-					const sim = await simulateBuild(evaluate, targetVersion, baseline, draft);
-					if (sim.failed) {
-						const blocked = openDynamic(stopped, baseline, sim, draft);
-						throw new Error(
-							`The workspace stopped, but the new version needs other values, so it did not start. ${blocked ? blocked.message : "Check them, then update again."}`,
-						);
-					}
 				}
 			}
 			try {

@@ -8,6 +8,7 @@ import { useClient } from "@/auth/session";
 import { useDebounced } from "@/lib/useDebounced";
 import {
 	dropRetiredOptions,
+	hasValue,
 	initialParameterValues,
 	type ParameterValues,
 	previewToParameter,
@@ -106,7 +107,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const asked = new Set(request.ask.map((p) => p.name));
 	const [edited, setEdited] = useState<ParameterValues>(() => ({ ...request.draft }));
 	// Edits dropped because their field became fixed or went away.
-	const [dropped, setDropped] = useState<string[]>([]);
+	const [dropped, setDropped] = useState<Record<string, "fixed" | "gone">>({});
 	const [attempted, setAttempted] = useState(false);
 
 	const inputs = useDebounced(JSON.stringify(edited), 300);
@@ -132,11 +133,15 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	// Show what the user can change (ephemeral ones too), plus the fixed
 	// values the update is about or that fail; those show locked.
 	const shown = parameters.filter(
-		(p) => p.mutable || !(p.name in baseline) || asked.has(p.name) || (current && p.name in (sim?.errors ?? {})),
+		(p) =>
+			p.mutable ||
+			!hasValue(baseline, p.name) ||
+			asked.has(p.name) ||
+			(current && hasValue(sim?.errors ?? {}, p.name)),
 	);
 	const isLocked = (name: string) => {
 		const p = byName.get(name);
-		return !!p && !p.mutable && name in baseline;
+		return !!p && !p.mutable && hasValue(baseline, name);
 	};
 	const locked = new Set(shown.filter((p) => isLocked(p.name)).map((p) => p.name));
 	const editable = shown.filter((p) => !locked.has(p.name));
@@ -148,12 +153,17 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	if (current && sim) {
 		// An edit to a field that is now fixed or gone would not reach the
 		// build. Drop it, so the server checks what the build will use, and
-		// tell the user.
-		const lost = Object.keys(edited).filter((n) => !byName.has(n) || isLocked(n));
+		// tell the user. Only a complete render shows that a field is gone.
+		const lost = sim.complete ? Object.keys(edited).filter((n) => !byName.has(n) || isLocked(n)) : [];
 		if (lost.length > 0) {
 			setEdited((prev) => Object.fromEntries(Object.entries(prev).filter(([n]) => !lost.includes(n))));
 			const changed = lost.filter((n) => edited[n] !== baseline[n]);
-			if (changed.length > 0) setDropped((prev) => [...new Set([...prev, ...changed])]);
+			if (changed.length > 0) {
+				setDropped((prev) => ({
+					...prev,
+					...Object.fromEntries(changed.map((n) => [n, byName.has(n) ? ("fixed" as const) : ("gone" as const)])),
+				}));
+			}
 		} else {
 			// A list value whose option the new version no longer offers
 			// cannot be removed in the form. Drop it as an edit.
@@ -185,13 +195,15 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 		...(evaluated.error ? [(evaluated.error as Error).message] : []),
 		...(current ? sim.topErrors : []),
 	];
+	const fixedDrops = Object.keys(dropped).filter((n) => dropped[n] === "fixed");
+	const goneDrops = Object.keys(dropped).filter((n) => dropped[n] === "gone");
 	const names = (list: readonly string[]) => list.map((n) => byName.get(n)?.display_name || n).join(", ");
 	// Server errors for shown fields, from the current result only; local
 	// checks after the first tap on Update. A field that masks its input
 	// never shows the error text, which can quote the value.
 	const merged: Record<string, string> = {
 		...(current ? Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n))) : {}),
-		...(attempted ? validateParameters(editable, values, request.previous) : {}),
+		...(attempted && current ? validateParameters(editable, values, request.previous) : {}),
 	};
 	const fieldErrors = Object.fromEntries(
 		Object.entries(merged).map(([n, e]) => [n, byName.get(n)?.mask_input ? "The value is not valid." : e]),
@@ -211,9 +223,16 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 				Check these values for the new template version. Rules can depend on other values. The workspace keeps
 				values that are not shown.
 			</Text>
-			{dropped.length > 0 ? (
+			{fixedDrops.length > 0 ? (
 				<Text style={styles.error}>
-					Your change to {names(dropped)} was removed: it cannot change now. The workspace keeps its value.
+					Your change to {names(fixedDrops)} was removed: with these values it cannot change, so the workspace keeps
+					its value.
+				</Text>
+			) : null}
+			{goneDrops.length > 0 ? (
+				<Text style={styles.error}>
+					Your change to {names(goneDrops)} was removed: the new version does not use{" "}
+					{goneDrops.length > 1 ? "these parameters" : "this parameter"} with these values.
 				</Text>
 			) : null}
 			<ParameterForm
@@ -222,7 +241,11 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 				errors={fieldErrors}
 				locked={locked}
 				lockedHint={LOCKED_HINT}
-				onChange={(n, v) => setEdited((prev) => ({ ...prev, [n]: v }))}
+				onChange={(n, v) => {
+					setEdited((prev) => ({ ...prev, [n]: v }));
+					// The user edits the field again: the notice no longer applies.
+					setDropped((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => k !== n)));
+				}}
 			/>
 			{topErrors.length > 0 ? <Text style={styles.error}>{topErrors.join(" ")}</Text> : null}
 			{evaluated.isError || topErrors.length > 0 ? retry : null}

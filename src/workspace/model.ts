@@ -280,17 +280,25 @@ export const blockedParameters = (
 /** Evaluates a template version's dynamic parameters with these values. */
 export type Evaluate = (versionId: string, inputs: ParameterValues) => Promise<DynamicParametersResponse>;
 
+/** True when `values` has its own entry `name` (not one from Object.prototype). */
+export const hasValue = (values: object, name: string): boolean => Object.prototype.hasOwnProperty.call(values, name);
+
 /** What a build of a dynamic template would do, as coderd resolves it. */
 export type BuildSimulation = {
 	/** The build would be rejected. */
 	failed: boolean;
+	/** The final render ran without top-level errors and returned parameters. */
+	complete: boolean;
 	/** Errors that belong to no parameter. */
 	topErrors: string[];
-	/** Errors by parameter name (rule failures and changed immutable values). */
+	/** Errors by parameter name (rule failures, immutable and monotonic checks). */
 	errors: Record<string, string>;
 	/** The parameters of the final render. */
 	parameters: PreviewParameter[];
-	/** The values the build would store: the previous values, then the render's. */
+	/**
+	 * The values the build would store: the supplied ones as given, and the
+	 * rendered value of each parameter that had none.
+	 */
 	values: ParameterValues;
 };
 
@@ -300,6 +308,20 @@ const errorText = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined
 export const toValueMap = (params: readonly { name: string; value: string }[]): ParameterValues =>
 	Object.fromEntries(params.map((p) => [p.name, p.value]));
 
+/** coderd's monotonic check for a number against the previous build's value. */
+const monotonicError = (p: PreviewParameter, value: string, previous: string): string | null => {
+	for (const v of p.validations ?? []) {
+		const rule = v.validation_monotonic;
+		if (!rule) continue;
+		const n = Number(value);
+		const prev = Number(previous);
+		if (!Number.isFinite(n) || !Number.isFinite(prev)) continue;
+		if (rule === "increasing" && n < prev) return `Use ${prev} or more.`;
+		if (rule === "decreasing" && n > prev) return `Use ${prev} or less.`;
+	}
+	return null;
+};
+
 /**
  * Resolves a build of a dynamic template the way coderd does
  * (dynamicparameters.ResolveParameters):
@@ -308,7 +330,8 @@ export const toValueMap = (params: readonly { name: string; value: string }[]): 
  * 2. Start from the previous values plus the build's values, and drop the
  *    previous value of every parameter that render 1 marks ephemeral.
  * 3. Render with those values. Any error fails the build.
- * 4. An immutable parameter must keep its previous value.
+ * 4. An immutable parameter must keep its previous value, and a monotonic
+ *    one must not go the wrong way.
  *
  * A stop build resolves its own (current) version the same way, so a start
  * after a stop must use the stop's result as its previous values.
@@ -319,30 +342,50 @@ export const simulateBuild = async (
 	previous: ParameterValues,
 	buildValues: ParameterValues,
 ): Promise<BuildSimulation> => {
+	const prev = new Map(Object.entries(previous));
+	const build = new Map(Object.entries(buildValues));
 	const first = await evaluate(versionId, previous);
 	const firstErrors = errorText(first.diagnostics);
 	if (firstErrors.length > 0) {
-		return { failed: true, topErrors: firstErrors, errors: {}, parameters: [...(first.parameters ?? [])], values: previous };
+		return {
+			failed: true,
+			complete: false,
+			topErrors: firstErrors,
+			errors: {},
+			parameters: [...(first.parameters ?? [])],
+			values: previous,
+		};
 	}
-	const inputs: ParameterValues = { ...previous, ...buildValues };
+	const inputs = new Map([...prev, ...build]);
 	for (const p of first.parameters ?? []) {
-		if (p.ephemeral && !(p.name in buildValues)) delete inputs[p.name];
+		if (p.ephemeral && !build.has(p.name)) inputs.delete(p.name);
 	}
-	const final = await evaluate(versionId, inputs);
+	const final = await evaluate(versionId, Object.fromEntries(inputs));
 	const parameters = [...(final.parameters ?? [])];
-	const errors: Record<string, string> = {};
-	const values: ParameterValues = { ...inputs };
+	const errors = new Map<string, string>();
+	const stored = new Map(inputs);
 	for (const p of parameters) {
-		const value = p.value.valid ? p.value.value : "";
-		values[p.name] = value;
+		const rendered = p.value.valid ? p.value.value : "";
+		if (!stored.has(p.name) && p.value.valid) stored.set(p.name, rendered);
 		const [error] = errorText(p.diagnostics);
-		if (error) errors[p.name] = error;
-		else if (!p.mutable && p.name in previous && value !== previous[p.name]) {
-			errors[p.name] = "It cannot change after the workspace was created.";
+		const before = prev.get(p.name);
+		if (error) errors.set(p.name, error);
+		else if (!p.mutable && before !== undefined && rendered !== before) {
+			errors.set(p.name, "It cannot change after the workspace was created.");
+		} else if (before !== undefined && p.value.valid) {
+			const monotonic = monotonicError(p, rendered, before);
+			if (monotonic) errors.set(p.name, monotonic);
 		}
 	}
 	const topErrors = errorText(final.diagnostics);
-	return { failed: topErrors.length > 0 || Object.keys(errors).length > 0, topErrors, errors, parameters, values };
+	return {
+		failed: topErrors.length > 0 || errors.size > 0,
+		complete: topErrors.length === 0 && final.parameters != null,
+		topErrors,
+		errors: Object.fromEntries(errors),
+		parameters,
+		values: Object.fromEntries(stored),
+	};
 };
 
 /** Parameter names that the preset sets. The form locks these. */
@@ -418,8 +461,8 @@ export const validateParameter = (
 	value: string,
 	previous?: string,
 ): string | null => {
-	const empty = isListParameter(param) ? parseList(value).length === 0 : value === "";
-	if (empty) return param.required ? "Required." : null;
+	// Like coderd, only "" is no value; "[]" is a list the user chose.
+	if (value === "") return param.required ? "Required." : null;
 
 	if (param.options.length > 0) {
 		const allowed = new Set(param.options.map((o) => o.value));
@@ -460,40 +503,34 @@ export const validateParameter = (
 const MAX_LOCAL_REGEX_INPUT = 256;
 
 /**
- * True when a quantified group contains another quantifier or an
- * alternation, such as (a+)+ or (a|a)*. JavaScript backtracks, unlike RE2,
- * so such a pattern can take exponential time.
+ * Counts quantifiers (*, +, ?, {n,m}) outside character classes. JavaScript
+ * backtracks, unlike RE2: two or more quantifiers can take polynomial or
+ * exponential time on a value that almost matches. With one, a check of a
+ * value up to MAX_LOCAL_REGEX_INPUT stays fast.
  */
-const nestedRepetition = (source: string): boolean => {
-	const stack: { inner: boolean }[] = [];
+const quantifierCount = (source: string): number => {
+	let count = 0;
+	// Per open group: whether it contains "|". A repeated alternation such as
+	// (a|a)* backtracks exponentially, so it counts as two quantifiers.
+	const groups: boolean[] = [];
 	for (let i = 0; i < source.length; i++) {
 		const c = source[i];
-		if (c === "\\") {
-			i++;
-			continue;
-		}
-		if (c === "[") {
+		if (c === "\\") i++;
+		else if (c === "[") {
 			while (i < source.length && source[i] !== "]") i += source[i] === "\\" ? 2 : 1;
-			const next = source[i + 1];
-			if (stack.length > 0 && next !== undefined && "*+?{".includes(next)) stack[stack.length - 1].inner = true;
-			continue;
-		}
-		if (c === "(") {
-			stack.push({ inner: false });
+		} else if (c === "(") {
+			groups.push(false);
 			if (source.startsWith("?:", i + 1)) i += 2;
-		}
-		else if (c === "|" && stack.length > 0) stack[stack.length - 1].inner = true;
-		else if (c === ")") {
-			const group = stack.pop();
+		} else if (c === "|") {
+			if (groups.length > 0) groups[groups.length - 1] = true;
+		} else if (c === ")") {
+			const alternation = groups.pop() ?? false;
+			if (alternation && groups.length > 0) groups[groups.length - 1] = true;
 			const next = source[i + 1];
-			const quantified = next !== undefined && "*+{".includes(next);
-			if (group?.inner && quantified) return true;
-			if (stack.length > 0 && (group?.inner || (next !== undefined && "*+?{".includes(next)))) {
-				stack[stack.length - 1].inner = true;
-			}
-		} else if ("*+?{".includes(c) && stack.length > 0) stack[stack.length - 1].inner = true;
+			if (alternation && next !== undefined && "*+?{".includes(next)) count++;
+		} else if ("*+?{".includes(c)) count++;
 	}
-	return false;
+	return count;
 };
 
 /**
@@ -586,7 +623,7 @@ export const goRegExp = (pattern: string): RegExp | null => {
 	const inline = /^\(\?([is]+)\)/.exec(pattern);
 	const flags = inline ? [...new Set(inline[1])].join("") : "";
 	const body = inline ? pattern.slice(inline[0].length) : pattern;
-	if (nestedRepetition(body)) return null;
+	if (quantifierCount(body) > 1) return null;
 	const source = translateRE2(body, flags);
 	if (source === null) return null;
 	try {

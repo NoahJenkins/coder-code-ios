@@ -180,7 +180,9 @@ describe("parameters", () => {
 			/4 or more/,
 		);
 		expect(validateParameter(param({ validation_regex: "^[a-z]+$" }), "ABC")).not.toBeNull();
-		expect(validateParameter(param({ type: "list(string)", required: true }), "[]")).toBe("Required.");
+		// Like coderd, only "" is no value; "[]" is a chosen (empty) list.
+		expect(validateParameter(param({ type: "list(string)", required: true }), "")).toBe("Required.");
+		expect(validateParameter(param({ type: "list(string)", required: true }), "[]")).toBeNull();
 	});
 
 	it("asks for new required parameters and rejected ones on update", () => {
@@ -401,7 +403,8 @@ describe("RE2-only patterns", () => {
 		expect(goRegExp("^.$")?.test("\n")).toBe(false);
 		expect(goRegExp("(?s)^.$")?.test("\n")).toBe(true);
 		expect(goRegExp("^(?:us|eu)-\\d+$")?.test("eu-12")).toBe(true);
-		expect(goRegExp("^\\w+\\.\\w+$")?.test("a.b")).toBe(true);
+		// Two quantifiers can backtrack badly in JavaScript: left to coderd.
+		expect(goRegExp("^\\w+\\.\\w+$")).toBeNull();
 	});
 });
 
@@ -451,6 +454,46 @@ describe("simulateBuild", () => {
 		expect(sim.errors.region).toMatch(/cannot change/);
 	});
 
+	it("applies the monotonic check against the previous value", async () => {
+		const limit = jest.fn(async (_v: string, inputs: Record<string, string>) => ({
+			id: 0,
+			diagnostics: [],
+			parameters: [
+				{
+					...(preview({ name: "limit", value: inputs.limit ?? "5", ephemeral: true }) as object),
+					validations: [{ validation_monotonic: "increasing" }],
+				},
+			],
+		})) as never;
+		const sim = await simulateBuild(limit, "v2", { limit: "10" }, {});
+		expect(sim.errors.limit).toBe("Use 10 or more.");
+	});
+
+	it("stores supplied values as given and fills only missing ones", async () => {
+		const normalize = jest.fn(async (_v: string, inputs: Record<string, string>) => ({
+			id: 0,
+			diagnostics: [],
+			parameters: [
+				preview({ name: "label", value: (inputs.label ?? "x").normalize("NFC") }),
+				preview({ name: "fresh", value: "default" }),
+			],
+		})) as never;
+		const decomposed = "e\u0301";
+		const sim = await simulateBuild(normalize, "v2", { label: decomposed }, {});
+		expect(sim.values).toEqual({ label: decomposed, fresh: "default" });
+	});
+
+	it("does not treat Object.prototype names as stored values", async () => {
+		const ctor = jest.fn(async () => ({
+			id: 0,
+			diagnostics: [],
+			parameters: [preview({ name: "constructor", value: "new", mutable: false })],
+		})) as never;
+		const sim = await simulateBuild(ctor, "v2", {}, {});
+		expect(sim.failed).toBe(false);
+		expect(sim.complete).toBe(true);
+	});
+
 	it("fails on top-level errors of the first render", async () => {
 		const failing = jest.fn(async () => ({
 			id: 0,
@@ -461,17 +504,19 @@ describe("simulateBuild", () => {
 		expect(sim.failed).toBe(true);
 		expect(sim.topErrors).toEqual(["owner not found"]);
 		expect(sim.parameters).toEqual([]);
+		expect(sim.complete).toBe(false);
 	});
 });
 
 describe("RE2 patterns the app leaves to the server", () => {
 	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
-	it("skips multi-line anchors and nested repetition", () => {
+	it("skips multi-line anchors and repeated quantifiers", () => {
 		for (const pattern of ["(?m)^[a-z]+$", "^(a+)+$", "^(a|a)*$", "^(?:[a-z]+)*$", "^((ab)*c)+$"]) {
 			expect(goRegExp(pattern)).toBeNull();
 		}
 		expect(goRegExp("^(?:ab)+$")?.test("abab")).toBe(true);
-		expect(goRegExp("^(a+)?b$")?.test("aab")).toBe(true);
+		// Two quantifiers (+ and ?) are left to coderd too.
+		expect(goRegExp("^(a+)?b$")).toBeNull();
 	});
 
 	it("skips very long values", () => {

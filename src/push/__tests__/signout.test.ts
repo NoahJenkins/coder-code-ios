@@ -215,7 +215,7 @@ describe("sign-out and push registration", () => {
 		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
 		// Fake timers decide the 3 s wait; promise callbacks still run.
 		jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] });
-		const flush = () => new Promise((r) => setImmediate(r));
+		const flush = () => new Promise<void>((resolve) => setImmediate(() => resolve()));
 		try {
 			void push.registerForPush(fakeClient(async () => ({ id: "never" }), "https://stuck.example.com"));
 			await flush();
