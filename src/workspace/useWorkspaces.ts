@@ -261,7 +261,7 @@ export const rejectedParameterNames = (err: ApiError): string[] => {
 };
 
 /** The form an update submits from: the build, version, and flow it showed. */
-export type UpdateForm = { versionId: string; buildId: string; dynamic: boolean };
+export type UpdateForm = { versionId: string; buildId: string; dynamic: boolean; stopBuildId?: string };
 
 /**
  * Reads the workspace and returns it if its latest build is still the one the
@@ -330,6 +330,12 @@ export interface ParameterRequest {
 	draft?: ParameterValues;
 	/** Changes on every opening, so the form starts again and checks anew. */
 	revision: number;
+	/**
+	 * This form's update stopped the workspace (this build), but a later
+	 * step failed. The next tap reloads that stop's values and shows the
+	 * form again with the draft.
+	 */
+	stopBuildId?: string;
 }
 
 export type PendingAction = WorkspaceAction | "cancel" | "delete" | null;
@@ -512,6 +518,7 @@ export const useWorkspaceActions = () => {
 				at: Workspace,
 				atPrevious: WorkspaceBuildParameter[],
 				reopen: boolean,
+				draft?: ParameterValues,
 			): Promise<{ needsForm: boolean; blockedError: Error | null }> => {
 				const baseline = await startBaseline(at, atPrevious);
 				const { failed, ask, blocked } = await simulateStart(at, baseline, {});
@@ -521,7 +528,12 @@ export const useWorkspaceActions = () => {
 				// changeable field.
 				const fields =
 					!isDynamic(at) && ask.length === 0 ? parameters.filter((p) => p.mutable && !p.ephemeral) : ask;
-				openForm(at, asBuildParameters(baseline), fields);
+				// A classic form also shows the fields the draft sets.
+				const withDraft =
+					draft && !isDynamic(at)
+						? parameters.filter((p) => fields.includes(p) || hasValue(draft, p.name))
+						: fields;
+				openForm(at, asBuildParameters(baseline), withDraft, draft);
 				return { needsForm: failed, blockedError: blocked.length > 0 ? keepOpenBlocked(blocked) : null };
 			};
 			// A form belongs to one build and one parameter flow. If either
@@ -544,7 +556,14 @@ export const useWorkspaceActions = () => {
 			}
 			if (versionMoved(now)) throw newerVersion();
 			if (formStale(now)) {
-				const { blockedError } = await check(now, previous, true);
+				// This form's own stop: its values still apply. Show them again
+				// on the stop's real values, so the user checks them first.
+				const ownStop =
+					form?.stopBuildId === now.latest_build.id && form?.dynamic === isDynamic(now) && !!values;
+				const { blockedError } = await check(now, previous, true, ownStop ? toValueMap(values) : undefined);
+				if (ownStop && !blockedError) {
+					throw new Error("The workspace is stopped. Check the values, then tap Update workspace again.");
+				}
 				throw (
 					blockedError ??
 					new Error("The workspace changed while the form was open. Check the values, then update again.")
@@ -611,9 +630,10 @@ export const useWorkspaceActions = () => {
 							: await getBuildParameters(client, ready.latest_build.id);
 				} catch (err) {
 					if (err instanceof Error && err.message.startsWith(stopped)) throw err;
-					// A read failed. Keep the form and its values, tied to this
-					// update's stop, so the next tap checks again from there.
-					setParameterRequest((r) => (r ? { ...r, buildId: stopBuildId, draft } : r));
+					// A read failed. Keep the form and its values, and remember
+					// this update's stop: the next tap reloads the stop's values
+					// (a build ID always comes with its own parameters).
+					setParameterRequest((r) => (r ? { ...r, draft, stopBuildId } : r));
 					throw new Error(
 						`${stopped}A check after the stop failed: ${err instanceof Error ? err.message : "unknown error"}. Tap Update to try again.`,
 					);
@@ -643,13 +663,16 @@ export const useWorkspaceActions = () => {
 				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
 				// A 400 about workspace tags or presets is the template's
 				// problem, not the parameters': no parameter form can fix it.
-				const templateError =
+				// Only coderd's parameter messages mean that a value was
+				// rejected. Any other 400 (workspace tags, presets, an archived
+				// version, ...) is not something the parameter form can fix.
+				const parameterRejection =
 					err instanceof ApiError &&
 					err.status === 400 &&
-					/^(Unable to (parse workspace tags|validate presets)|workspace tags validation failed|failed to (parse|evaluate) workspace tag value)/.test(
+					/^(Unable to validate parameter|resolve parameters|Unable to build workspace with unsupported parameters)/.test(
 						err.message,
 					);
-				const parameterRejection = err instanceof ApiError && err.status === 400 && !templateError;
+				const templateError = err instanceof ApiError && err.status === 400 && !parameterRejection;
 				// Not a parameter rejection (for example a 503, or a tag error):
 				// keep the form and its values, now on this update's stop and
 				// that stop's own values, so the next tap checks again from
@@ -665,8 +688,8 @@ export const useWorkspaceActions = () => {
 							r ? { ...r, workspace: after, buildId: ownBuildId, previous: afterPrevious, draft, revision } : r,
 						);
 					} catch {
-						// The next tap finds the form stale and shows fresh values.
-						setParameterRequest((r) => (r ? { ...r, draft } : r));
+						// The next tap reloads the stop's values with the draft.
+						setParameterRequest((r) => (r ? { ...r, draft, stopBuildId: ownBuildId } : r));
 					}
 				}
 				if (templateError) {
@@ -675,7 +698,7 @@ export const useWorkspaceActions = () => {
 						...err.validations.map((v) => `${v.field}: ${v.detail}`),
 					].filter(Boolean);
 					throw new Error(
-						`${prefix}The template could not place or configure the workspace: ${[err.message, ...details].join(". ")}. Ask a template admin.`,
+						`${prefix}coderd did not start the new version: ${[err.message, ...details].join(". ")}. If this names the template, ask a template admin.`,
 					);
 				}
 				if (parameterRejection) {
@@ -809,6 +832,7 @@ export const useWorkspaceActions = () => {
 										versionId: parameterRequest.versionId,
 										buildId: parameterRequest.buildId,
 										dynamic: parameterRequest.dynamic,
+										stopBuildId: parameterRequest.stopBuildId,
 									}
 								: undefined,
 						);

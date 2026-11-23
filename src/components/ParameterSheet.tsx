@@ -209,13 +209,12 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const fixedDrops = Object.keys(dropped).filter((n) => dropped[n] === "fixed");
 	const goneDrops = Object.keys(dropped).filter((n) => dropped[n] === "gone");
 	const names = (list: readonly string[]) => list.map((n) => byName.get(n)?.display_name || n).join(", ");
-	// Server errors for shown fields, from the current result only; local
-	// checks after the first tap on Update. A field that masks its input
-	// never shows the error text, which can quote the value.
-	const merged: Record<string, string> = {
-		...(current ? Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n))) : {}),
-		...(attempted && current ? validateParameters(editable, values, request.previous) : {}),
-	};
+	// Server errors for shown fields, from the current result only. A field
+	// that masks its input never shows the error text, which can quote the
+	// value.
+	const merged: Record<string, string> = current
+		? Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n)))
+		: {};
 	const fieldErrors = Object.fromEntries(
 		Object.entries(merged).map(([n, e]) => [n, byName.get(n)?.mask_input ? "The value is not valid." : e]),
 	);
@@ -223,8 +222,10 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const submit = () => {
 		if (!current) return;
 		setAttempted(true);
-		const local = validateParameters(editable, values, request.previous);
-		if (sim.failed || Object.keys(local).length > 0) return;
+		// The server already checked every rule on the values it renders
+		// (it can normalize text, for example Unicode forms), so its result
+		// decides; no local check can disagree with it.
+		if (sim.failed) return;
 		Keyboard.dismiss();
 		onSubmit(Object.entries(edited).map(([name, value]) => ({ name, value })));
 	};

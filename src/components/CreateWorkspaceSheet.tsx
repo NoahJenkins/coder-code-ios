@@ -37,7 +37,6 @@ import {
 	toBuildParameters,
 	validateParameters,
 	validateWorkspaceName,
-	valueOf,
 } from "@/workspace/model";
 import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -132,26 +131,18 @@ function DetailsStep({
 			? (presets.find((p) => p.Default) ?? null)
 			: (presets.find((p) => p.ID === presetId) ?? null);
 	// What the user chose: preset values win over edits.
+	// A cleared field is absent, so the server resolves its default with
+	// the other values (a default can depend on them). Preset values win.
 	const chosen: ParameterValues = {
-		...edited,
+		...Object.fromEntries(Object.entries(edited).filter(([, v]) => v !== "")),
 		...Object.fromEntries((preset?.Parameters ?? []).map((p) => [p.Name, p.Value])),
 	};
 	const inputs = useDebounced(JSON.stringify(chosen), 300);
 
 	const evaluated = useQuery({
 		queryKey: ["dynamic-parameters", versionId, inputs],
-		queryFn: async ({ signal }) => {
-			const raw = JSON.parse(inputs) as ParameterValues;
-			const first = await evaluateDynamicParameters(client, versionId, raw, ownerId, signal);
-			// A cleared optional field means its default: Create sends the
-			// default (toBuildParameters), so the preview must check that too.
-			const blanks = (first.parameters ?? []).filter(
-				(p) => !p.required && valueOf(raw, p.name) === "" && p.default_value.valid && p.default_value.value !== "",
-			);
-			if (blanks.length === 0) return first;
-			const resolved = { ...raw, ...Object.fromEntries(blanks.map((p) => [p.name, p.default_value.value])) };
-			return evaluateDynamicParameters(client, versionId, resolved, ownerId, signal);
-		},
+		queryFn: ({ signal }) =>
+			evaluateDynamicParameters(client, versionId, JSON.parse(inputs) as ParameterValues, ownerId, signal),
 		enabled: dynamic && form.isSuccess && !!ownerId,
 		placeholderData: keepPreviousData,
 	});
@@ -199,7 +190,14 @@ function DetailsStep({
 		Object.entries(serverErrors).filter(([n]) => attempted || n in edited),
 	);
 	const locked = presetParameterNames(preset);
-	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...chosen };
+	// What the form shows: a cleared field stays empty while the user types.
+	// Create sends a cleared optional field as the default that the server
+	// resolved for it (toBuildParameters), the value the preview checked.
+	const values: ParameterValues = {
+		...initialParameterValues(parameters, { preset }),
+		...edited,
+		...Object.fromEntries((preset?.Parameters ?? []).map((p) => [p.Name, p.Value])),
+	};
 
 	// A field that masks its input never shows error text, which can quote
 	// the value. Saved errors are redacted when they are saved, so a later
@@ -223,7 +221,9 @@ function DetailsStep({
 		if (evaluating) return;
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
-		const paramErrors = { ...serverErrors, ...validateParameters(parameters, values) };
+		// A dynamic template's rules ran on the server with these values (it can
+		// normalize text, for example Unicode forms): its result decides.
+		const paramErrors = dynamic ? serverErrors : validateParameters(parameters, values);
 		setNameError(nameErr);
 		setErrors(redact(paramErrors));
 		setError(null);
