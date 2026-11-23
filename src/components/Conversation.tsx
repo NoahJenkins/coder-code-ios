@@ -13,6 +13,7 @@ import { deleteQueuedMessage } from "@/api/chats";
 import { useClient } from "@/auth/session";
 import { buildRows, type Row } from "@/chat/rows";
 import { isBusy } from "@/chat/timeline";
+import { useChatSettings } from "@/chat/useChatSettings";
 import { useChatTimeline } from "@/chat/useChatTimeline";
 import { useSplit } from "@/layout/split";
 import { type LayoutClass, useLayoutClass } from "@/layout/useLayoutClass";
@@ -20,6 +21,7 @@ import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
 import { BlockView } from "./Blocks";
+import { ChatSettingsBar } from "./ChatSettingsBar";
 import { Composer } from "./Composer";
 import { StatusBadge } from "./StatusBadge";
 
@@ -88,6 +90,9 @@ export function Conversation({ chatId }: { chatId: string }) {
 		[timeline.messages, timeline.live, timeline.queued],
 	);
 	const busy = isBusy(status);
+	const settings = useChatSettings(chat);
+	const withSettings = (text: string) =>
+		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
 
 	return (
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
@@ -158,7 +163,15 @@ export function Conversation({ chatId }: { chatId: string }) {
 					</View>
 				) : null}
 
-				<Composer chatId={chatId} busy={busy} layout={layout} onSend={send} onStop={interrupt} />
+				<ChatSettingsBar settings={settings} layout={layout} />
+				<Composer
+					chatId={chatId}
+					busy={busy}
+					layout={layout}
+					onSend={withSettings}
+					onStop={interrupt}
+					attached={settings.kind !== "none"}
+				/>
 			</KeyboardAvoidingView>
 		</ColumnSafeArea>
 	);

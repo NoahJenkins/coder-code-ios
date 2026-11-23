@@ -1,11 +1,15 @@
 import type { CoderClient } from "./client";
 import type {
 	Chat,
+	ChatHarness,
 	ChatHarnessOption,
 	ChatMessagesResponse,
 	CreateChatMessageRequest,
 	CreateChatMessageResponse,
 	CreateChatRequest,
+	OrganizationChatModelsResponse,
+	UpdateChatHarnessRequest,
+	UpdateChatRequest,
 	User,
 } from "./typesGenerated";
 
@@ -69,3 +73,21 @@ export const getChatHarnesses = (client: CoderClient, workspaceId: string) =>
 	client.request<ChatHarnessOption[]>("GET", "/api/v2/chats/harnesses", {
 		query: { workspace_id: workspaceId },
 	});
+
+/** The organization's chat models and providers (for the built-in agent). */
+export const getChatModels = (client: CoderClient, organizationId: string, signal?: AbortSignal) =>
+	client.request<OrganizationChatModelsResponse>(
+		"GET",
+		`/api/v2/organizations/${encodeURIComponent(organizationId)}/chats/models`,
+		{ signal },
+	);
+
+/**
+ * Changes a harness chat's settings. coderd applies config options to the
+ * running or idle harness session and keeps them for later sessions.
+ */
+export const updateChatHarness = (client: CoderClient, chatId: string, req: UpdateChatHarnessRequest) =>
+	client.request<ChatHarness>("PATCH", `/api/v2/chats/${chatId}/harness`, { body: req });
+
+export const updateChat = (client: CoderClient, chatId: string, req: UpdateChatRequest) =>
+	client.request<void>("PATCH", `/api/v2/chats/${chatId}`, { body: req });

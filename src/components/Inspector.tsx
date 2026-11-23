@@ -11,6 +11,9 @@ import { useSplit } from "@/layout/split";
 import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
+import { effortLabel, harnessValueLabel } from "@/chat/settings";
+import { useChatSettings } from "@/chat/useChatSettings";
+
 import { statusLabel } from "./StatusBadge";
 
 function Field({ label, value }: { label: string; value?: string | number | null }) {
@@ -48,6 +51,33 @@ function PullRequest({ diff }: { diff: ChatDiffStatus }) {
 	);
 }
 
+/**
+ * What the chat runs with, as the server has it: the built-in agent's model
+ * and effort of the last message and plan mode, or the harness's options.
+ */
+function Settings({ chat }: { chat: Chat }) {
+	const settings = useChatSettings(chat);
+	if (settings.kind === "harness") {
+		return (
+			<>
+				{settings.options.map((option) => (
+					<Field key={option.id} label={option.name} value={harnessValueLabel(option, settings.value(option))} />
+				))}
+			</>
+		);
+	}
+	if (settings.kind === "builtIn") {
+		return (
+			<>
+				<Field label="Model" value={settings.model?.label} />
+				<Field label="Effort" value={settings.effort ? effortLabel(settings.effort) : undefined} />
+				<Field label="Plan mode" value={settings.planMode ? "On" : "Off"} />
+			</>
+		);
+	}
+	return null;
+}
+
 function Details({ chat }: { chat: Chat }) {
 	const { state } = useSession();
 	const baseURL = state.status === "signedIn" ? state.baseURL : "";
@@ -58,6 +88,7 @@ function Details({ chat }: { chat: Chat }) {
 				<Field label="Status" value={statusLabel(chat.status)} />
 				<Field label="Harness" value={chat.harness?.slug} />
 				<Field label="Directory" value={chat.harness?.working_directory} />
+				<Settings chat={chat} />
 				<Field label="Created" value={new Date(chat.created_at).toLocaleString()} />
 				<Field label="Summary" value={chat.summary} />
 				<Pressable

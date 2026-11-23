@@ -12,13 +12,15 @@ interface Props {
 	layout: LayoutClass;
 	onSend: (text: string) => Promise<unknown>;
 	onStop: () => Promise<unknown>;
+	/** A settings bar sits right above: it draws the separator. */
+	attached?: boolean;
 }
 
 /**
  * The message box. Mount one per chat (use `key`). While the agent runs, a send steers the turn (the server
  * default) and the Stop button interrupts it.
  */
-export function Composer({ chatId, busy, layout, onSend, onStop }: Props) {
+export function Composer({ chatId, busy, layout, onSend, onStop, attached = false }: Props) {
 	const [text, setText] = useState(() => getDraft(chatId));
 	const [sending, setSending] = useState(false);
 	const [stopping, setStopping] = useState(false);
@@ -59,7 +61,7 @@ export function Composer({ chatId, busy, layout, onSend, onStop }: Props) {
 	const canSend = text.trim().length > 0 && !sending;
 
 	return (
-		<View style={[styles.root, layout === "regular" && styles.rootRegular]}>
+		<View style={[styles.root, layout === "regular" && styles.rootRegular, attached && styles.attached]}>
 			{error ? <Text style={styles.error}>{error}</Text> : null}
 			<View style={styles.row}>
 				<TextInput
@@ -116,6 +118,7 @@ const styles = StyleSheet.create({
 		backgroundColor: colors.background,
 	},
 	rootRegular: { paddingHorizontal: space.xl },
+	attached: { borderTopWidth: 0 },
 	row: { flexDirection: "row", alignItems: "flex-end", gap: space.sm },
 	input: {
 		flex: 1,
