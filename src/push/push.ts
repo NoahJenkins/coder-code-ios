@@ -102,11 +102,6 @@ let generation = 0;
 export const pushGeneration = (): number => generation;
 
 /**
- * Closes registration for the ending session, then waits for a running
- * registration to settle. The generation changes before the first await, so
- * nothing can start registering in between.
- */
-/**
  * The key for ordering registrations: the server's deployment ID, so every
  * URL for one deployment shares one order. Null when it cannot be read; then
  * registration waits for a later attempt instead of using a different key,
@@ -130,12 +125,26 @@ const deploymentKey = async (client: CoderClient): Promise<string | null> => {
 	return null;
 };
 
-/** Registration POSTs per deployment, one after another in call order. */
-const postChains = new Map<string, Promise<unknown>>();
-const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => {
-	const run = (postChains.get(baseURL) ?? Promise.resolve()).then(post, post);
-	postChains.set(baseURL, run.catch(() => undefined));
+/**
+ * Device POSTs and DELETEs per deployment, one after another in call order.
+ * A DELETE from a sign-out must not land after the next session's POST of
+ * the same device row (for example through another URL of the deployment).
+ */
+const deviceChains = new Map<string, Promise<unknown>>();
+const serialPost = <T,>(key: string, request: () => Promise<T>): Promise<T> => {
+	const run = (deviceChains.get(key) ?? Promise.resolve()).then(request, request);
+	deviceChains.set(key, run.catch(() => undefined));
 	return run;
+};
+
+/**
+ * Sends a device DELETE in the deployment's order. When the deployment ID
+ * cannot be read (usually offline, when the DELETE also fails), the URL
+ * orders it instead.
+ */
+const serialDelete = async (client: CoderClient, deviceId: string): Promise<void> => {
+	const key = (await deploymentKey(client)) ?? `url:${client.baseURL}`;
+	await serialPost(key, () => client.request<void>("DELETE", `/api/v2/users/me/push-devices/${deviceId}`));
 };
 
 /**
@@ -145,6 +154,11 @@ const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => 
  */
 const CANCEL_WAIT_MS = 3_000;
 
+/**
+ * Closes registration for the ending session, then waits for a running
+ * registration to settle. The generation changes before the first await, so
+ * nothing can start registering in between.
+ */
 export const cancelPushRegistration = (): Promise<void> => {
 	generation++;
 	const running = current;
@@ -261,7 +275,7 @@ export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
 	if (!id) return;
 	try {
-		await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${id}`);
+		await serialDelete(client, id);
 		await SecureStore.deleteItemAsync(DEVICE_KEY);
 	} catch (err) {
 		// Already gone counts as done.
@@ -302,7 +316,7 @@ export const retryPendingDeletes = async (client: CoderClient, baseURL: string):
 	const resolved: PendingDelete[] = [];
 	for (const p of mine) {
 		try {
-			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${p.deviceId}`);
+			await serialDelete(client, p.deviceId);
 			resolved.push(p);
 		} catch (err) {
 			// Drop the entry only when the row is gone or belongs to another

@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	KeyboardAvoidingView,
@@ -118,6 +118,9 @@ function DetailsStep({
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	// Changes after a create request make its errors stale: a late response
+	// then sets no field errors.
+	const selection = useRef(0);
 	// Show the server's errors for a field only after the user changed it or
 	// tried to create, not on a fresh form.
 	const [attempted, setAttempted] = useState(false);
@@ -128,8 +131,10 @@ function DetailsStep({
 			? (presets.find((p) => p.Default) ?? null)
 			: (presets.find((p) => p.ID === presetId) ?? null);
 	// What the user chose: preset values win over edits.
-	const chosen: ParameterValues = { ...edited };
-	for (const p of preset?.Parameters ?? []) chosen[p.Name] = p.Value;
+	const chosen: ParameterValues = {
+		...edited,
+		...Object.fromEntries((preset?.Parameters ?? []).map((p) => [p.Name, p.Value])),
+	};
 	const inputs = useDebounced(JSON.stringify(chosen), 300);
 
 	const evaluated = useQuery({
@@ -197,8 +202,10 @@ function DetailsStep({
 		);
 	// A preset changes values, so earlier errors no longer apply.
 	const choosePreset = (id: string | null) => {
+		selection.current += 1;
 		setPresetId(id);
 		setErrors({});
+		setError(null);
 	};
 
 	const submit = async () => {
@@ -218,6 +225,7 @@ function DetailsStep({
 			return;
 		}
 		setBusy(true);
+		const sent = selection.current;
 		try {
 			const ws = await createWorkspace(client, {
 				template_version_id: versionId,
@@ -229,13 +237,20 @@ function DetailsStep({
 			void queryClient.invalidateQueries({ queryKey: workspacesQueryKey });
 			onCreated(ws.id);
 		} catch (err) {
+			if (sent !== selection.current) {
+				setError("The workspace was not created. Check the values, then try again.");
+				return;
+			}
 			if (err instanceof ApiError && err.validations.length > 0) {
-				const next: Record<string, string> = {};
-				for (const v of err.validations) {
-					if (v.field === "name") setNameError(v.detail);
-					else next[v.field] = v.detail;
-				}
-				setErrors(redact(next));
+				const name = err.validations.find((v) => v.field === "name");
+				if (name) setNameError(name.detail);
+				setErrors(
+					redact(
+						Object.fromEntries(
+							err.validations.filter((v) => v.field !== "name").map((v) => [v.field, v.detail]),
+						),
+					),
+				);
 			}
 			setError(err instanceof Error ? err.message : "The workspace was not created.");
 		} finally {
@@ -281,9 +296,12 @@ function DetailsStep({
 					<ParameterForm
 						parameters={parameters}
 						values={values}
-						errors={{ ...redact(shownServerErrors), ...errors }}
+						// Redacted again here: masking can change after an error
+						// was saved.
+						errors={redact({ ...shownServerErrors, ...errors })}
 						locked={locked}
 						onChange={(n, v) => {
+							selection.current += 1;
 							setEdited((prev) => ({ ...prev, [n]: v }));
 							setErrors((prev) => {
 								const { [n]: _removed, ...rest } = prev;

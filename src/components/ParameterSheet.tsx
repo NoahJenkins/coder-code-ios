@@ -16,6 +16,7 @@ import {
 	toBuildParameters,
 	toValueMap,
 	validateParameters,
+	valueOf,
 } from "@/workspace/model";
 import type { ParameterRequest } from "@/workspace/useWorkspaces";
 
@@ -51,14 +52,15 @@ function SubmitButton({ busy, disabled, onPress }: { busy: boolean; disabled: bo
 /** A classic template: its rules are static, so the form checks locally. */
 function ClassicBody({ request, busy, error, onSubmit }: BodyProps) {
 	// Values the user already entered (a reopened form) come first.
-	const [values, setValues] = useState<ParameterValues>(() => {
-		const start = dropRetiredOptions(request.ask, initialParameterValues(request.ask, { previous: request.previous }));
-		for (const p of request.ask) {
-			const drafted = request.draft?.[p.name];
-			if (drafted !== undefined) start[p.name] = drafted;
-		}
-		return start;
-	});
+	const [values, setValues] = useState<ParameterValues>(() => ({
+		...dropRetiredOptions(request.ask, initialParameterValues(request.ask, { previous: request.previous })),
+		...Object.fromEntries(
+			request.ask.flatMap((p) => {
+				const drafted = request.draft ? valueOf(request.draft, p.name) : undefined;
+				return drafted === undefined ? [] : [[p.name, drafted]];
+			}),
+		),
+	}));
 	// Errors show after the first tap on Update and then follow the values.
 	const [attempted, setAttempted] = useState(false);
 	const errors = attempted ? validateParameters(request.ask, values, request.previous) : {};
@@ -112,7 +114,10 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 
 	const inputs = useDebounced(JSON.stringify(edited), 300);
 	const evaluated = useQuery({
-		queryKey: ["dynamic-build", versionId, workspace.owner_id, JSON.stringify(baseline), inputs],
+		// The revision makes a reopened form ask the server again, even for
+		// the same values: what changed can be outside them (the owner's
+		// groups, for example).
+		queryKey: ["dynamic-build", request.revision, versionId, workspace.owner_id, JSON.stringify(baseline), inputs],
 		queryFn: ({ signal }) =>
 			simulateBuild(
 				(version, values) => evaluateDynamicParameters(client, version, values, workspace.owner_id, signal),
@@ -157,7 +162,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 		const lost = sim.complete ? Object.keys(edited).filter((n) => !byName.has(n) || isLocked(n)) : [];
 		if (lost.length > 0) {
 			setEdited((prev) => Object.fromEntries(Object.entries(prev).filter(([n]) => !lost.includes(n))));
-			const changed = lost.filter((n) => edited[n] !== baseline[n]);
+			const changed = lost.filter((n) => edited[n] !== valueOf(baseline, n));
 			if (changed.length > 0) {
 				setDropped((prev) => ({
 					...prev,
@@ -168,7 +173,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 			// A list value whose option the new version no longer offers
 			// cannot be removed in the form. Drop it as an edit.
 			const cleaned = dropRetiredOptions(editable, values);
-			const changes = Object.entries(cleaned).filter(([n, v]) => values[n] !== v);
+			const changes = Object.entries(cleaned).filter(([n, v]) => valueOf(values, n) !== v);
 			if (changes.length > 0) setEdited((prev) => ({ ...prev, ...Object.fromEntries(changes) }));
 		}
 	}
@@ -273,10 +278,26 @@ export function ParameterSheet({
 	onClose: () => void;
 }) {
 	return (
-		<Modal visible={!!request} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+		// While an update runs it can still stop the workspace, so the form
+		// cannot be closed until it finishes.
+		<Modal
+			visible={!!request}
+			animationType="slide"
+			presentationStyle="pageSheet"
+			onRequestClose={() => {
+				if (!busy) onClose();
+			}}
+		>
 			<KeyboardAvoidingView behavior="padding" style={styles.root}>
 				<View style={styles.header}>
-					<Pressable onPress={onClose} hitSlop={8} accessibilityRole="button">
+					<Pressable
+						onPress={onClose}
+						disabled={busy}
+						hitSlop={8}
+						accessibilityRole="button"
+						accessibilityState={{ disabled: busy }}
+						style={busy ? { opacity: 0.4 } : undefined}
+					>
 						<Text style={styles.link}>Cancel</Text>
 					</Pressable>
 					<Text style={styles.title} accessibilityRole="header">
@@ -287,7 +308,7 @@ export function ParameterSheet({
 				{request ? (
 					(() => {
 						// A new build means new values: start the form again.
-						const key = `${request.dynamic ? "d" : "c"}:${request.buildId}:${request.versionId}:${request.ask.map((p) => p.name).join()}`;
+						const key = `${request.revision}:${request.buildId}`;
 						const Body = request.dynamic ? DynamicBody : ClassicBody;
 						return <Body key={key} request={request} busy={busy} error={error} onSubmit={onSubmit} />;
 					})()

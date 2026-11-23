@@ -1,7 +1,14 @@
 import { StyleSheet, Switch, Text, TextInput, View } from "react-native";
 
 import { colors, space } from "@/theme";
-import { type FormParameter, isListParameter, isMultiSelect, type ParameterValues, parseList } from "@/workspace/model";
+import {
+	type FormParameter,
+	isListParameter,
+	isMultiSelect,
+	type ParameterValues,
+	parseList,
+	valueOf,
+} from "@/workspace/model";
 
 import { Choice, formStyles } from "./Choice";
 
@@ -152,8 +159,8 @@ export function ParameterForm({
 				<Field
 					key={p.name}
 					param={p}
-					value={values[p.name] ?? ""}
-					error={errors[p.name]}
+					value={valueOf(values, p.name) ?? ""}
+					error={valueOf(errors, p.name)}
 					locked={locked.has(p.name)}
 					lockedHint={lockedHint}
 					onChange={(v) => onChange(p.name, v)}

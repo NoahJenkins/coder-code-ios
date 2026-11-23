@@ -175,7 +175,19 @@ describe("parameters", () => {
 		const n = param({ type: "number", validation_min: 1, validation_max: 8 });
 		expect(validateParameter(n, "0")).toMatch(/1 or more/);
 		expect(validateParameter(n, "9")).toMatch(/8 or less/);
-		expect(validateParameter(n, "four")).toBe("Enter a number.");
+		expect(validateParameter(n, "four")).toBe("Enter a whole number.");
+		// Go's strconv.Atoi: whole numbers only, exact for 64-bit values.
+		expect(validateParameter(n, "2.5")).toBe("Enter a whole number.");
+		const big = param({ type: "number", validation_monotonic: "decreasing" });
+		expect(validateParameter(big, "9007199254740993", "9007199254740992")).toMatch(/or less/);
+		// A previous value that is not a whole number is not compared.
+		expect(validateParameter(param({ type: "number", validation_monotonic: "increasing" }), "2", "2.5")).toBeNull();
+		// A number without rules is not checked, like coderd.
+		expect(validateParameter(param({ type: "number" }), "2.5")).toBeNull();
+		// A multi-select value must be a JSON list.
+		expect(
+			validateParameter(param({ type: "list(string)", form_type: "multi-select", options: [{ value: "a" } as never] }), "one"),
+		).toBe("Choose one of the options.");
 		expect(validateParameter(param({ type: "number", validation_monotonic: "increasing" }), "2", "4")).toMatch(
 			/4 or more/,
 		);
@@ -402,7 +414,10 @@ describe("RE2-only patterns", () => {
 		expect(goRegExp("^.{2}$")?.test("😀\r")).toBe(true);
 		expect(goRegExp("^.$")?.test("\n")).toBe(false);
 		expect(goRegExp("(?s)^.$")?.test("\n")).toBe(true);
-		expect(goRegExp("^(?:us|eu)-\\d+$")?.test("eu-12")).toBe(true);
+		// An alternation and a quantifier are two choice points: left to coderd.
+		expect(goRegExp("^(?:us|eu)-\\d+$")).toBeNull();
+		expect(goRegExp("^(?:us|eu)$")?.test("eu")).toBe(true);
+		expect(goRegExp("^(a|ab)(c|bcd)$")).toBeNull();
 		// Two quantifiers can backtrack badly in JavaScript: left to coderd.
 		expect(goRegExp("^\\w+\\.\\w+$")).toBeNull();
 	});
@@ -542,5 +557,62 @@ describe("list(string) options", () => {
 		];
 		expect(check(param({ type: "list(string)", form_type: "multi-select", options: items }), '["a","b"]')).toBeNull();
 		expect(check(param({ type: "list(string)", form_type: "multi-select", options: items }), '["c"]')).not.toBeNull();
+	});
+});
+
+describe("simulateClassicBuild", () => {
+	const { simulateClassicBuild } = jest.requireActual<typeof import("../model")>("../model");
+	it("resets an ephemeral value at the stop and checks the start against it", () => {
+		const v1 = [param({ name: "limit", type: "number", ephemeral: true, default_value: "3" })];
+		const stop = simulateClassicBuild(v1, { limit: "1" }, {}, "stop");
+		expect(stop.values.limit).toBe("3");
+		const v2 = [
+			param({ name: "limit", type: "number", ephemeral: true, default_value: "2", validation_monotonic: "increasing" }),
+		];
+		expect(simulateClassicBuild(v2, stop.values, {}).errors.limit).toBe("Use 3 or more.");
+	});
+
+	it("reports a changed immutable value and a missing required one", () => {
+		const params = [param({ name: "region", mutable: false }), param({ name: "size", required: true })];
+		const sim = simulateClassicBuild(params, { region: "us" }, { region: "eu" });
+		expect(sim.errors.region).toMatch(/cannot change/);
+		expect(sim.errors.size).toBe("Required.");
+	});
+
+	it("keeps previous values that a stop's version lacks", () => {
+		expect(simulateClassicBuild([], { old: "x" }, {}, "stop").values).toEqual({ old: "x" });
+		expect(simulateClassicBuild([], { old: "x" }, {}).values).toEqual({});
+	});
+});
+
+describe("simulateBuild render completeness", () => {
+	const { simulateBuild } = jest.requireActual<typeof import("../model")>("../model");
+	it("treats a module that did not load as an incomplete render and keeps values", async () => {
+		const evaluate = jest.fn(async () => ({
+			id: 0,
+			diagnostics: [{ severity: "warning", summary: "module", detail: "", extra: { code: "module_not_loaded" } }],
+			parameters: [],
+		})) as never;
+		const sim = await simulateBuild(evaluate, "v", { fromModule: "x" }, {});
+		expect(sim.complete).toBe(false);
+		expect(sim.values).toEqual({ fromModule: "x" });
+	});
+
+	it("drops values of parameters a complete start render does not have", async () => {
+		const evaluate = jest.fn(async () => ({ id: 0, diagnostics: [], parameters: [] })) as never;
+		expect((await simulateBuild(evaluate, "v", { gone: "x" }, {})).values).toEqual({});
+		expect((await simulateBuild(evaluate, "v", { gone: "x" }, {}, "stop")).values).toEqual({ gone: "x" });
+	});
+});
+
+describe("prototype names", () => {
+	const { initialParameterValues, validateParameters, valueOf } = jest.requireActual<typeof import("../model")>("../model");
+	it("treats constructor and __proto__ as ordinary names", () => {
+		const params = [param({ name: "constructor", required: true }), param({ name: "__proto__", default_value: "p" })];
+		const values = initialParameterValues(params);
+		expect(valueOf(values, "__proto__")).toBe("p");
+		expect(Object.getPrototypeOf(values)).toBe(Object.prototype);
+		expect(validateParameters(params, {}).constructor).toBe("Required.");
+		expect(valueOf({}, "constructor")).toBeUndefined();
 	});
 });

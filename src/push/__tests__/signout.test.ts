@@ -178,6 +178,44 @@ describe("sign-out and push registration", () => {
 		]);
 	});
 
+	it("sends a new registration only after the sign-out DELETE on the same deployment", async () => {
+		const order: string[] = [];
+		let finishDelete: (v: unknown) => void = () => undefined;
+		const old = fakeClient(
+			(method) => {
+				if (method === "DELETE") {
+					order.push("delete");
+					return new Promise((resolve) => (finishDelete = resolve));
+				}
+				order.push("post-old");
+				return Promise.resolve({ id: "row" });
+			},
+			"https://a.example.com",
+			"same-deployment",
+		);
+		await push.registerForPush(old);
+		const signOut = push.unregisterPush(old);
+		await new Promise((r) => setTimeout(r, 0));
+
+		// The next session reaches the same deployment through another URL.
+		const next = fakeClient(
+			async () => {
+				order.push("post-new");
+				return { id: "row" };
+			},
+			"https://b.example.com",
+			"same-deployment",
+		);
+		const registration = push.registerForPush(next);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(order).toEqual(["post-old", "delete"]);
+
+		finishDelete(undefined);
+		await signOut;
+		expect((await registration).status).toBe("registered");
+		expect(order).toEqual(["post-old", "delete", "post-new"]);
+	});
+
 	it("does not make another deployment wait for a stalled POST", async () => {
 		const stalled = fakeClient(() => new Promise(() => undefined));
 		const other = fakeClient(async () => ({ id: "row-other" }), "https://other.example.com");

@@ -283,6 +283,13 @@ export type Evaluate = (versionId: string, inputs: ParameterValues) => Promise<D
 /** True when `values` has its own entry `name` (not one from Object.prototype). */
 export const hasValue = (values: object, name: string): boolean => Object.prototype.hasOwnProperty.call(values, name);
 
+/**
+ * The record's own entry `name`, or undefined. Parameter names come from
+ * templates, so a name such as "constructor" must not read Object.prototype.
+ */
+export const valueOf = <T>(record: Readonly<Record<string, T>>, name: string): T | undefined =>
+	hasValue(record, name) ? record[name] : undefined;
+
 /** What a build of a dynamic template would do, as coderd resolves it. */
 export type BuildSimulation = {
 	/** The build would be rejected. */
@@ -310,17 +317,18 @@ export const toValueMap = (params: readonly { name: string; value: string }[]): 
 
 /** coderd's monotonic check for a number against the previous build's value. */
 const monotonicError = (p: PreviewParameter, value: string, previous: string): string | null => {
+	const n = atoi(value);
+	if (n === null) return null;
 	for (const v of p.validations ?? []) {
-		const rule = v.validation_monotonic;
-		if (!rule) continue;
-		const n = Number(value);
-		const prev = Number(previous);
-		if (!Number.isFinite(n) || !Number.isFinite(prev)) continue;
-		if (rule === "increasing" && n < prev) return `Use ${prev} or more.`;
-		if (rule === "decreasing" && n > prev) return `Use ${prev} or less.`;
+		const message = monotonicMessage(v.validation_monotonic, n, previous);
+		if (message) return message;
 	}
 	return null;
 };
+
+/** A module that did not load hides its parameters: the render is incomplete. */
+const incompleteRender = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): boolean =>
+	(diagnostics ?? []).some((d) => d.extra?.code === "module_not_loaded");
 
 /**
  * Resolves a build of a dynamic template the way coderd does
@@ -334,13 +342,15 @@ const monotonicError = (p: PreviewParameter, value: string, previous: string): s
  *    one must not go the wrong way.
  *
  * A stop build resolves its own (current) version the same way, so a start
- * after a stop must use the stop's result as its previous values.
+ * after a stop must use the stop's result as its previous values. Only a
+ * complete start render drops values of parameters it does not have.
  */
 export const simulateBuild = async (
 	evaluate: Evaluate,
 	versionId: string,
 	previous: ParameterValues,
 	buildValues: ParameterValues,
+	transition: "start" | "stop" = "start",
 ): Promise<BuildSimulation> => {
 	const prev = new Map(Object.entries(previous));
 	const build = new Map(Object.entries(buildValues));
@@ -378,14 +388,57 @@ export const simulateBuild = async (
 		}
 	}
 	const topErrors = errorText(final.diagnostics);
+	const complete = topErrors.length === 0 && final.parameters != null && !incompleteRender(final.diagnostics);
+	// A complete start render narrows the stored set to its parameters.
+	if (transition === "start" && complete) {
+		const names = new Set(parameters.map((p) => p.name));
+		for (const name of [...stored.keys()]) if (!names.has(name)) stored.delete(name);
+	}
 	return {
 		failed: topErrors.length > 0 || errors.size > 0,
-		complete: topErrors.length === 0 && final.parameters != null,
+		complete,
 		topErrors,
 		errors: Object.fromEntries(errors),
 		parameters,
 		values: Object.fromEntries(stored),
 	};
+};
+
+/**
+ * Resolves a build of a classic template the way coderd does
+ * (codersdk.ParameterResolver.ValidateResolve): a supplied value, else the
+ * previous value (not for ephemeral parameters), else the default; then the
+ * immutable, required, option, and validation checks against the previous
+ * value. A stop keeps previous values of parameters its version lacks.
+ */
+export const simulateClassicBuild = (
+	params: readonly TemplateVersionParameter[],
+	previous: ParameterValues,
+	buildValues: ParameterValues,
+	transition: "start" | "stop" = "start",
+): { errors: Record<string, string>; values: ParameterValues } => {
+	const prev = new Map(Object.entries(previous));
+	const build = new Map(Object.entries(buildValues));
+	const errors = new Map<string, string>();
+	const stored = new Map<string, string>(transition === "start" ? [] : prev);
+	for (const p of params) {
+		const before = prev.get(p.name);
+		const given = build.get(p.name);
+		if (!p.mutable && given !== undefined && before !== undefined && given !== before) {
+			errors.set(p.name, "It cannot change after the workspace was created.");
+			continue;
+		}
+		if (p.required && given === undefined && before === undefined) {
+			errors.set(p.name, "Required.");
+			continue;
+		}
+		let value = given ?? (p.ephemeral ? undefined : before) ?? p.default_value ?? "";
+		if (value === "" && !p.required) value = p.default_value ?? "";
+		const error = validateParameter(p, value, before);
+		if (error) errors.set(p.name, error);
+		stored.set(p.name, value);
+	}
+	return { errors: Object.fromEntries(errors), values: Object.fromEntries(stored) };
 };
 
 /** Parameter names that the preset sets. The form locks these. */
@@ -402,15 +455,17 @@ export const initialParameterValues = (
 ): ParameterValues => {
 	const fromPreset = new Map((options.preset?.Parameters ?? []).map((p) => [p.Name, p.Value]));
 	const fromPrevious = new Map((options.previous ?? []).map((p) => [p.name, p.value]));
-	const values: ParameterValues = {};
-	for (const param of params) {
-		values[param.name] =
+	// Built from entries, never by assignment: a parameter can be named
+	// "__proto__".
+	return Object.fromEntries(
+		params.map((param) => [
+			param.name,
 			fromPreset.get(param.name) ??
-			(param.ephemeral ? undefined : fromPrevious.get(param.name)) ??
-			param.default_value ??
-			"";
-	}
-	return values;
+				(param.ephemeral ? undefined : fromPrevious.get(param.name)) ??
+				param.default_value ??
+				"",
+		]),
+	);
 };
 
 /**
@@ -423,15 +478,15 @@ export const dropRetiredOptions = (
 	params: readonly TemplateVersionParameter[],
 	values: ParameterValues,
 ): ParameterValues => {
-	const next = { ...values };
+	const changes: [string, string][] = [];
 	for (const p of params) {
 		if (!p.mutable || !isMultiSelect(p) || p.options.length === 0) continue;
 		const allowed = new Set(p.options.map((o) => o.value));
-		const current = parseList(next[p.name] ?? "");
+		const current = parseList(valueOf(values, p.name) ?? "");
 		const kept = current.filter((v) => allowed.has(v));
-		if (kept.length !== current.length) next[p.name] = JSON.stringify(kept);
+		if (kept.length !== current.length) changes.push([p.name, JSON.stringify(kept)]);
 	}
-	return next;
+	return { ...values, ...Object.fromEntries(changes) };
 };
 
 /** True for list(string) parameters, whose value is a JSON array. */
@@ -455,6 +510,35 @@ export const parseList = (value: string): string[] => {
 	}
 };
 
+/** A JSON list of strings, or null when the value is not one (coderd's check). */
+export const parseListStrict = (value: string): string[] | null => {
+	try {
+		const parsed: unknown = JSON.parse(value);
+		return Array.isArray(parsed) && parsed.every((v) => typeof v === "string") ? parsed : null;
+	} catch {
+		return null;
+	}
+};
+
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+
+/** Go's strconv.Atoi on a 64-bit platform: a signed decimal integer in range, or null. */
+export const atoi = (value: string): bigint | null => {
+	if (!/^[+-]?\d+$/.test(value)) return null;
+	const n = BigInt(value);
+	return n < INT64_MIN || n > INT64_MAX ? null : n;
+};
+
+/** coderd's monotonic rule; a previous value that is not an integer is not compared. */
+const monotonicMessage = (rule: string | null | undefined, value: bigint, previous: string | undefined) => {
+	const prev = previous === undefined ? null : atoi(previous);
+	if (!rule || prev === null) return null;
+	if (rule === "increasing" && value < prev) return `Use ${prev} or more.`;
+	if (rule === "decreasing" && value > prev) return `Use ${prev} or less.`;
+	return null;
+};
+
 /** Returns an error message, or null when the value is valid. */
 export const validateParameter = (
 	param: TemplateVersionParameter,
@@ -468,23 +552,27 @@ export const validateParameter = (
 		const allowed = new Set(param.options.map((o) => o.value));
 		// coderd checks every selected value of a multi-select against the
 		// options, and any other value as a whole.
-		const chosen = isMultiSelect(param) ? parseList(value) : [value];
-		if (chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
+		const chosen = isMultiSelect(param) ? parseListStrict(value) : [value];
+		if (chosen === null || chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
 	}
-	if (param.type === "number") {
-		const n = Number(value);
-		if (!Number.isFinite(n)) return "Enter a number.";
-		if (param.validation_min !== undefined && n < param.validation_min) {
+	if (isListParameter(param) && parseListStrict(value) === null) return "Enter a list of values.";
+	// Like coderd, a number is checked only when it has a rule (min, max, or
+	// monotonic), and then it must be a whole number (Go's strconv.Atoi).
+	const hasRule =
+		param.validation_min !== undefined ||
+		param.validation_max !== undefined ||
+		!!param.validation_monotonic;
+	if (param.type === "number" && hasRule) {
+		const n = atoi(value);
+		if (n === null) return param.validation_error || "Enter a whole number.";
+		if (param.validation_min !== undefined && n < BigInt(param.validation_min)) {
 			return param.validation_error || `Use ${param.validation_min} or more.`;
 		}
-		if (param.validation_max !== undefined && n > param.validation_max) {
+		if (param.validation_max !== undefined && n > BigInt(param.validation_max)) {
 			return param.validation_error || `Use ${param.validation_max} or less.`;
 		}
-		if (previous !== undefined && previous !== "" && param.validation_monotonic) {
-			const p = Number(previous);
-			if (param.validation_monotonic === "increasing" && n < p) return `Use ${p} or more.`;
-			if (param.validation_monotonic === "decreasing" && n > p) return `Use ${p} or less.`;
-		}
+		const monotonic = monotonicMessage(param.validation_monotonic, n, previous);
+		if (monotonic) return monotonic;
 	}
 	if (param.type === "bool" && value !== "true" && value !== "false") {
 		return "Choose true or false.";
@@ -503,32 +591,21 @@ export const validateParameter = (
 const MAX_LOCAL_REGEX_INPUT = 256;
 
 /**
- * Counts quantifiers (*, +, ?, {n,m}) outside character classes. JavaScript
- * backtracks, unlike RE2: two or more quantifiers can take polynomial or
- * exponential time on a value that almost matches. With one, a check of a
- * value up to MAX_LOCAL_REGEX_INPUT stays fast.
+ * Counts choice points outside character classes: quantifiers (*, +, ?,
+ * {n,m}) and alternations (|). JavaScript backtracks, unlike RE2: with two
+ * or more, a value that almost matches can take polynomial or exponential
+ * time. With at most one, a check of a value up to MAX_LOCAL_REGEX_INPUT
+ * stays fast.
  */
-const quantifierCount = (source: string): number => {
+const choicePoints = (source: string): number => {
 	let count = 0;
-	// Per open group: whether it contains "|". A repeated alternation such as
-	// (a|a)* backtracks exponentially, so it counts as two quantifiers.
-	const groups: boolean[] = [];
 	for (let i = 0; i < source.length; i++) {
 		const c = source[i];
 		if (c === "\\") i++;
 		else if (c === "[") {
 			while (i < source.length && source[i] !== "]") i += source[i] === "\\" ? 2 : 1;
-		} else if (c === "(") {
-			groups.push(false);
-			if (source.startsWith("?:", i + 1)) i += 2;
-		} else if (c === "|") {
-			if (groups.length > 0) groups[groups.length - 1] = true;
-		} else if (c === ")") {
-			const alternation = groups.pop() ?? false;
-			if (alternation && groups.length > 0) groups[groups.length - 1] = true;
-			const next = source[i + 1];
-			if (alternation && next !== undefined && "*+?{".includes(next)) count++;
-		} else if ("*+?{".includes(c)) count++;
+		} else if (c === "(" && source.startsWith("?:", i + 1)) i += 2;
+		else if ("*+?{|".includes(c)) count++;
 	}
 	return count;
 };
@@ -623,7 +700,7 @@ export const goRegExp = (pattern: string): RegExp | null => {
 	const inline = /^\(\?([is]+)\)/.exec(pattern);
 	const flags = inline ? [...new Set(inline[1])].join("") : "";
 	const body = inline ? pattern.slice(inline[0].length) : pattern;
-	if (quantifierCount(body) > 1) return null;
+	if (choicePoints(body) > 1) return null;
 	const source = translateRE2(body, flags);
 	if (source === null) return null;
 	try {
@@ -639,19 +716,19 @@ export const validateParameters = (
 	previous?: readonly WorkspaceBuildParameter[],
 ): Record<string, string> => {
 	const prev = new Map((previous ?? []).map((p) => [p.name, p.value]));
-	const errors: Record<string, string> = {};
+	const errors: [string, string][] = [];
 	for (const param of params) {
-		const error = validateParameter(param, values[param.name] ?? "", prev.get(param.name));
-		if (error) errors[param.name] = error;
+		const error = validateParameter(param, valueOf(values, param.name) ?? "", prev.get(param.name));
+		if (error) errors.push([param.name, error]);
 	}
-	return errors;
+	return Object.fromEntries(errors);
 };
 
 export const toBuildParameters = (
 	params: readonly TemplateVersionParameter[],
 	values: ParameterValues,
 ): WorkspaceBuildParameter[] =>
-	params.map((p) => ({ name: p.name, value: values[p.name] ?? "" }));
+	params.map((p) => ({ name: p.name, value: valueOf(values, p.name) ?? "" }));
 
 /**
  * Parameters to ask for on update, before anything stops the workspace:
@@ -713,10 +790,10 @@ export const previewToParameter = (p: PreviewParameter): FormParameter => {
 
 /** Error diagnostics from the server, by parameter name. */
 export const previewErrors = (params: readonly PreviewParameter[]): Record<string, string> => {
-	const errors: Record<string, string> = {};
+	const errors: [string, string][] = [];
 	for (const p of params) {
 		const d = p.diagnostics.find((x) => x.severity === "error");
-		if (d) errors[p.name] = d.detail || d.summary;
+		if (d) errors.push([p.name, d.detail || d.summary]);
 	}
-	return errors;
+	return Object.fromEntries(errors);
 };
