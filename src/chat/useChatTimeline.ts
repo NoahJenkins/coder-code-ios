@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getChat, getChatMessages, interruptChat, sendChatMessage } from "@/api/chats";
 import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
-import type { ChatBusyBehavior, ChatStreamEvent } from "@/api/typesGenerated";
+import type { ChatBusyBehavior, ChatPlanMode, ChatStreamEvent } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
 import {
@@ -98,14 +98,21 @@ export const useChatTimeline = (chatId: string) => {
 	const send = useCallback(
 		async (
 			text: string,
-			options: { busyBehavior?: ChatBusyBehavior; model_config_id?: string; reasoning_effort?: string } = {},
+			options: {
+				busyBehavior?: ChatBusyBehavior;
+				model_config_id?: string;
+				reasoning_effort?: string;
+				plan_mode?: ChatPlanMode;
+			} = {},
 		) => {
 			const res = await sendChatMessage(client, chatId, {
 				content: [{ type: "text", text }],
 				busy_behavior: options.busyBehavior,
-				// The built-in agent's model and effort apply per message.
+				// The built-in agent's model, effort, and plan mode go with the
+				// message.
 				model_config_id: options.model_config_id,
 				reasoning_effort: options.reasoning_effort,
+				plan_mode: options.plan_mode,
 			});
 			const sent = res.messages ?? (res.message ? [res.message] : []);
 			setTimeline((prev) => {

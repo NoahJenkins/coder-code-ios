@@ -100,8 +100,8 @@ function TogglePill({
 
 /**
  * The chat's settings above the message box. For the built-in agent: the
- * model and reasoning effort (they apply from the next message) and plan
- * mode (it applies at once). For a harness: its config options, such as its
+ * model, reasoning effort, and plan mode, which all go with the next
+ * message. For a harness: its config options, such as its
  * model or mode (they apply at once, also during a turn).
  */
 export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; layout: LayoutClass }) {
@@ -157,12 +157,7 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 					onSelect={settings.setEffort}
 				/>
 			) : null}
-			<TogglePill
-				label="Plan mode"
-				on={settings.planMode}
-				busy={settings.planModePending}
-				onChange={(on) => void settings.setPlanMode(on)}
-			/>
+			<TogglePill label="Plan mode" on={settings.planMode} onChange={settings.setPlanMode} />
 		</>,
 	);
 }

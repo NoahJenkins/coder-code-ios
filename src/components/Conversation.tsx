@@ -91,8 +91,8 @@ export function Conversation({ chatId }: { chatId: string }) {
 	);
 	const busy = isBusy(status);
 	const settings = useChatSettings(chat);
-	const withSettings = async (text: string) =>
-		send(text, settings.kind === "builtIn" ? await settings.messageSettings() : {});
+	const withSettings = (text: string) =>
+		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
 
 	return (
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>

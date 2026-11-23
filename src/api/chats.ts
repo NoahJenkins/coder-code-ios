@@ -9,7 +9,6 @@ import type {
 	CreateChatRequest,
 	OrganizationChatModelsResponse,
 	UpdateChatHarnessRequest,
-	UpdateChatRequest,
 	User,
 } from "./typesGenerated";
 
@@ -88,6 +87,3 @@ export const getChatModels = (client: CoderClient, organizationId: string, signa
  */
 export const updateChatHarness = (client: CoderClient, chatId: string, req: UpdateChatHarnessRequest) =>
 	client.request<ChatHarness>("PATCH", `/api/v2/chats/${chatId}/harness`, { body: req });
-
-export const updateChat = (client: CoderClient, chatId: string, req: UpdateChatRequest) =>
-	client.request<void>("PATCH", `/api/v2/chats/${chatId}`, { body: req });

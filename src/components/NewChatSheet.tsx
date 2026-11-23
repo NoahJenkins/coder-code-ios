@@ -76,12 +76,20 @@ export function NewChatSheet({
 		staleTime: 60_000,
 	});
 	const models = modelChoices(catalog.data);
-	const model = pickModel(models, catalog.data, modelId);
+	// Until the user picks a model, coderd chooses it (the user's personal
+	// default, else the organization's), so the sheet shows "Default".
+	const model = modelId ? pickModel(models, catalog.data, modelId) : undefined;
 	const effort = model ? pickEffort(effortChoice, model.efforts, model.defaultEffort) : undefined;
+	const chooseModel = (id: string | undefined) => {
+		setModelId(id);
+		setEffortChoice(undefined);
+	};
 	const harnessOptions = (harnesses.data ?? []).find((h) => h.slug === harness)?.config_options ?? [];
 	const chooseHarness = (slug: string) => {
 		setHarness(slug);
 		setHarnessConfig({});
+		// Models belong to the workspace's organization: choose again.
+		chooseModel(undefined);
 	};
 
 	const reset = () => {
@@ -119,11 +127,11 @@ export function NewChatSheet({
 				...(harness
 					? {}
 					: {
-							// Only when the user picked a model or an effort: otherwise
+							// Only a model the user picked, with its effort: otherwise
 							// coderd applies the user's personal default model and
-							// effort. An effort goes with the model it was picked for.
-							model_config_id: modelId || effortChoice ? model?.id : undefined,
-							reasoning_effort: modelId || effortChoice ? effort : undefined,
+							// effort.
+							model_config_id: model?.id,
+							reasoning_effort: model ? effort : undefined,
 							plan_mode: planMode ? ("plan" as const) : undefined,
 						}),
 			});
@@ -256,8 +264,16 @@ export function NewChatSheet({
 							{catalog.data && models.length === 0 ? (
 								<Text style={styles.hint}>No model is available. An admin must add one, or you must add an API key.</Text>
 							) : null}
+							{models.length > 0 ? (
+								<Choice
+									label="Default"
+									detail="Your default model, or the organization's"
+									selected={!model}
+									onPress={() => chooseModel(undefined)}
+								/>
+							) : null}
 							{models.map((m) => (
-								<Choice key={m.id} label={m.label} selected={model?.id === m.id} onPress={() => setModelId(m.id)} />
+								<Choice key={m.id} label={m.label} selected={model?.id === m.id} onPress={() => chooseModel(m.id)} />
 							))}
 							{model && model.efforts.length > 0 ? (
 								<>
