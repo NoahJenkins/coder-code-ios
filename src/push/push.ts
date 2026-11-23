@@ -34,6 +34,20 @@ const writePending = (pending: PendingDelete[]) =>
 		? SecureStore.setItemAsync(PENDING_KEY, JSON.stringify(pending))
 		: SecureStore.deleteItemAsync(PENDING_KEY);
 
+const samePending = (a: PendingDelete, b: PendingDelete) => a.baseURL === b.baseURL && a.deviceId === b.deviceId;
+
+/**
+ * Runs queue changes one at a time. Each change reads the current queue and
+ * writes it back, so two changes must not overlap: a retry that wrote back
+ * an older copy would erase an entry that sign-out added meanwhile.
+ */
+let queueLock: Promise<unknown> = Promise.resolve();
+const withQueue = <T,>(change: () => Promise<T>): Promise<T> => {
+	const run = queueLock.then(change);
+	queueLock = run.catch(() => undefined);
+	return run;
+};
+
 export interface PushDevice {
 	id: string;
 	platform: "ios";
@@ -179,10 +193,11 @@ export const unregisterPush = async (client: CoderClient): Promise<void> => {
 export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY).catch(() => null);
 	if (id && baseURL) {
-		const pending = await readPending();
-		if (!pending.some((p) => p.baseURL === baseURL && p.deviceId === id)) {
-			await writePending([...pending, { baseURL, deviceId: id }]).catch(() => undefined);
-		}
+		const entry = { baseURL, deviceId: id };
+		await withQueue(async () => {
+			const pending = await readPending();
+			if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
+		}).catch(() => undefined);
 	}
 	try {
 		await Notifications.unregisterForNotificationsAsync();
@@ -198,22 +213,24 @@ export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> 
  * user, or is gone) is dropped: only that user could remove it.
  */
 export const retryPendingDeletes = async (client: CoderClient, baseURL: string): Promise<void> => {
-	const pending = await readPending();
-	const keep: PendingDelete[] = [];
-	for (const p of pending) {
-		if (p.baseURL !== baseURL) {
-			keep.push(p);
-			continue;
-		}
+	const mine = (await withQueue(readPending)).filter((p) => p.baseURL === baseURL);
+	const resolved: PendingDelete[] = [];
+	for (const p of mine) {
 		try {
 			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${p.deviceId}`);
+			resolved.push(p);
 		} catch (err) {
 			// Drop the entry only when the row is gone or belongs to another
 			// account (404). Keep it on network, auth, and server errors.
-			if (!(err instanceof ApiError && err.status === 404)) keep.push(p);
+			if (err instanceof ApiError && err.status === 404) resolved.push(p);
 		}
 	}
-	await writePending(keep).catch(() => undefined);
+	if (resolved.length === 0) return;
+	// Remove only what this retry resolved, from the queue as it is now.
+	await withQueue(async () => {
+		const now = await readPending();
+		await writePending(now.filter((e) => !resolved.some((r) => samePending(r, e))));
+	}).catch(() => undefined);
 };
 
 /** Reads the chat ID from a notification sent by coderd/apnspush. */

@@ -98,4 +98,26 @@ describe("sign-out and push registration", () => {
 		expect(client.request).not.toHaveBeenCalled();
 		expect(mockStore.has("coder.push.device.v1")).toBe(false);
 	});
+
+	it("keeps an entry that sign-out queues while a retry is running", async () => {
+		mockStore.set("coder.push.pending-deletes.v1", JSON.stringify([{ baseURL: "https://a", deviceId: "old" }]));
+		let finishDelete: () => void = () => undefined;
+		const client = fakeClient(
+			() => new Promise<undefined>((resolve) => (finishDelete = () => resolve(undefined))),
+		);
+
+		const retry = push.retryPendingDeletes(client, "https://a");
+		await new Promise((r) => setTimeout(r, 0));
+
+		// Sign-out queues a new row while the retry's DELETE is in flight.
+		mockStore.set("coder.push.device.v1", "new");
+		await push.forgetPushOnDevice("https://a");
+
+		finishDelete();
+		await retry;
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://a", deviceId: "new" },
+		]);
+	});
 });
+
