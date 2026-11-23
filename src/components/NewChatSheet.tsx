@@ -7,7 +7,6 @@ import {
 	Pressable,
 	ScrollView,
 	StyleSheet,
-	Switch,
 	Text,
 	TextInput,
 	View,
@@ -47,10 +46,9 @@ export function NewChatSheet({
 	const [harness, setHarness] = useState(BUILT_IN);
 	const [directory, setDirectory] = useState("");
 	const [prompt, setPrompt] = useState("");
-	// The built-in agent's model, reasoning effort, and plan mode.
+	// The built-in agent's model and reasoning effort.
 	const [modelId, setModelId] = useState<string | undefined>();
 	const [effortChoice, setEffortChoice] = useState<string | undefined>();
-	const [planMode, setPlanMode] = useState(false);
 	// A harness's config option values that the user picked.
 	const [harnessConfig, setHarnessConfig] = useState<Record<string, string>>({});
 	const [busy, setBusy] = useState(false);
@@ -101,7 +99,6 @@ export function NewChatSheet({
 		setPrompt("");
 		setModelId(undefined);
 		setEffortChoice(undefined);
-		setPlanMode(false);
 		setHarnessConfig({});
 		setError(null);
 	};
@@ -134,7 +131,6 @@ export function NewChatSheet({
 							// effort.
 							model_config_id: model?.id,
 							reasoning_effort: model ? effort : undefined,
-							plan_mode: planMode ? ("plan" as const) : undefined,
 						}),
 			});
 			void queryClient.invalidateQueries({ queryKey: chatsQueryKey });
@@ -285,13 +281,6 @@ export function NewChatSheet({
 									))}
 								</>
 							) : null}
-							<View style={styles.switchRow}>
-								<View style={styles.switchText}>
-									<Text style={styles.switchLabel}>Plan mode</Text>
-									<Text style={styles.hint}>{"The agent follows the deployment's plan mode instructions. In this app you can set it only when you start a chat."}</Text>
-								</View>
-								<Switch value={planMode} onValueChange={setPlanMode} accessibilityLabel="Plan mode" />
-							</View>
 						</>
 					) : null}
 
@@ -343,17 +332,6 @@ const styles = StyleSheet.create({
 	},
 	spinner: { marginVertical: space.sm },
 	group: { gap: space.sm },
-	switchRow: {
-		flexDirection: "row",
-		alignItems: "center",
-		gap: space.md,
-		marginTop: space.lg,
-		padding: space.md,
-		borderRadius: 10,
-		backgroundColor: colors.card,
-	},
-	switchText: { flex: 1, gap: 2 },
-	switchLabel: { fontSize: 16, color: colors.label },
 	hint: { fontSize: 13, color: colors.secondaryLabel },
 	error: { fontSize: 15, color: colors.danger, marginTop: space.md },
 	pressed: { opacity: 0.7 },

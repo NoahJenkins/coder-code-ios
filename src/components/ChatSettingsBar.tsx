@@ -71,20 +71,11 @@ function OptionPill({
 	);
 }
 
-/** A read-only pill, for plan mode. */
-function InfoPill({ label }: { label: string }) {
-	return (
-		<View style={[styles.pill, styles.pillOn]} accessibilityLabel={label}>
-			<Text style={[styles.pillValue, styles.pillValueOn]}>{label}</Text>
-		</View>
-	);
-}
-
 /**
  * The chat's settings above the message box. For the built-in agent: the
- * model and reasoning effort, which go with the next message, and whether
- * the chat is in plan mode (set when the chat was created). For a harness: its config options, such as its
- * model or mode (they apply at once, also during a turn).
+ * model and reasoning effort, which go with the next message. For a
+ * harness: its config options, such as its model or mode (they apply at
+ * once, also during a turn).
  */
 export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; layout: LayoutClass }) {
 	if (settings.kind === "none") return null;
@@ -139,7 +130,6 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 					onSelect={settings.setEffort}
 				/>
 			) : null}
-			{settings.planMode ? <InfoPill label="Plan mode" /> : null}
 		</>,
 	);
 }

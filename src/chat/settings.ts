@@ -1,5 +1,4 @@
 import type {
-	Chat,
 	ChatHarnessConfigOption,
 	ChatModel,
 	OrganizationChatModelsResponse,
@@ -99,6 +98,3 @@ export const harnessValue = (option: ChatHarnessConfigOption, stored?: Readonly<
 /** The display name of an option's value. */
 export const harnessValueLabel = (option: ChatHarnessConfigOption, value: string): string =>
 	option.values.find((v) => v.id === value)?.name || value;
-
-/** Whether the chat runs the built-in agent with plan mode on. */
-export const planModeOn = (chat: Chat | undefined): boolean => chat?.plan_mode === "plan";

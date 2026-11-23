@@ -5,7 +5,7 @@ import { getChatHarnesses, getChatModels, updateChatHarness } from "@/api/chats"
 import type { Chat, ChatHarnessConfigOption } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
-import { type ModelChoice, harnessValue, modelChoices, pickEffort, pickModel, planModeOn } from "./settings";
+import { type ModelChoice, harnessValue, modelChoices, pickEffort, pickModel } from "./settings";
 
 /** The values a message to the built-in agent carries. */
 export interface MessageSettings {
@@ -20,13 +20,6 @@ export type ChatSettings =
 			models: readonly ModelChoice[];
 			model: ModelChoice | undefined;
 			effort: string | undefined;
-			/**
-			 * The chat's plan mode, for display. The app sets plan mode only
-			 * when it creates a chat: coderd keeps one plan mode per chat and
-			 * applies it to every message of a running turn, so a change
-			 * during a chat can reach earlier messages.
-			 */
-			planMode: boolean;
 			loading: boolean;
 			error: string | null;
 			setModel: (id: string) => void;
@@ -46,7 +39,7 @@ export type ChatSettings =
 	  };
 
 /**
- * The model, reasoning effort, and plan mode of a built-in agent chat, or
+ * The model and reasoning effort of a built-in agent chat, or
  * the config options of a harness chat, and how to change them after the
  * chat started.
  */
@@ -108,7 +101,6 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 		models,
 		model,
 		effort,
-		planMode: planModeOn(chat),
 		loading: catalog.isLoading,
 		error: catalog.error ? (catalog.error as Error).message : null,
 		setModel: setChosenModel,

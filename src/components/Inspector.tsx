@@ -53,7 +53,7 @@ function PullRequest({ diff }: { diff: ChatDiffStatus }) {
 
 /**
  * What the chat runs with, as the server has it: the built-in agent's model
- * and effort of the last message and plan mode, or the harness's options.
+ * and effort of the last message, or the harness's options.
  */
 function Settings({ chat }: { chat: Chat }) {
 	const settings = useChatSettings(chat);
@@ -71,7 +71,6 @@ function Settings({ chat }: { chat: Chat }) {
 			<>
 				<Field label="Model" value={settings.model?.label} />
 				<Field label="Effort" value={settings.effort ? effortLabel(settings.effort) : undefined} />
-				<Field label="Plan mode" value={settings.planMode ? "On" : "Off"} />
 			</>
 		);
 	}
