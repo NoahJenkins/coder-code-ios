@@ -3,7 +3,11 @@
  * parameters. They follow the web UI (site/src/modules/workspaces/actions.ts
  * and site/src/modules/apps/apps.ts in coder-code) so both clients agree.
  */
+import { re2Match } from "./re2";
+
 import type {
+	DynamicParametersResponse,
+	FriendlyDiagnostic,
 	Preset,
 	PreviewParameter,
 	TemplateVersionParameter,
@@ -261,7 +265,11 @@ export const defaultWorkspaceName = (templateName: string, random = Math.random)
 export type ParameterValues = Record<string, string>;
 
 /** A form field. Dynamic parameters can ask to mask the input (a secret). */
-export type FormParameter = TemplateVersionParameter & { mask_input?: boolean };
+export type FormParameter = TemplateVersionParameter & {
+	mask_input?: boolean;
+	/** The parameter has a validation block (dynamic previews say so). */
+	has_validation?: boolean;
+};
 
 /**
  * Parameters in `ask` that the user cannot fix: immutable ones that already
@@ -273,6 +281,231 @@ export const blockedParameters = (
 ): TemplateVersionParameter[] => {
 	const has = new Set(previous.map((p) => p.name));
 	return ask.filter((p) => !p.mutable && has.has(p.name));
+};
+
+/** Evaluates a template version's dynamic parameters with these values. */
+export type Evaluate = (versionId: string, inputs: ParameterValues) => Promise<DynamicParametersResponse>;
+
+/** True when `values` has its own entry `name` (not one from Object.prototype). */
+export const hasValue = (values: object, name: string): boolean => Object.prototype.hasOwnProperty.call(values, name);
+
+/**
+ * The record's own entry `name`, or undefined. Parameter names come from
+ * templates, so a name such as "constructor" must not read Object.prototype.
+ */
+export const valueOf = <T>(record: Readonly<Record<string, T>>, name: string): T | undefined =>
+	hasValue(record, name) ? record[name] : undefined;
+
+/** What a build of a dynamic template would do, as coderd resolves it. */
+export type BuildSimulation = {
+	/** The build would be rejected. */
+	failed: boolean;
+	/** The final render ran without top-level errors and returned parameters. */
+	complete: boolean;
+	/** Errors that belong to no parameter. */
+	topErrors: string[];
+	/** Errors by parameter name (rule failures, immutable and monotonic checks). */
+	errors: Record<string, string>;
+	/** The parameters of the final render. */
+	parameters: PreviewParameter[];
+	/**
+	 * The values the build would store: the supplied ones as given, and the
+	 * rendered value of each parameter that had none.
+	 */
+	values: ParameterValues;
+};
+
+const errorText = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): string[] =>
+	(diagnostics ?? []).filter((d) => d.severity === "error").map((d) => d.detail || d.summary);
+
+export const toValueMap = (params: readonly { name: string; value: string }[]): ParameterValues =>
+	Object.fromEntries(params.map((p) => [p.name, p.value]));
+
+/** coderd's monotonic check for a number against the previous build's value. */
+const monotonicError = (p: PreviewParameter, value: string, previous: string): string | null => {
+	const n = atoi(value);
+	if (n === null) return null;
+	for (const v of p.validations ?? []) {
+		const message = monotonicMessage(v.validation_monotonic, n, previous);
+		if (message) return message;
+	}
+	return null;
+};
+
+/** The start of coderd's warning for a static preview (dynamicparameters/static.go). */
+const STATIC_PREVIEW_WARNING = "This template version is missing required metadata to support dynamic parameters";
+
+/** A module that did not load hides its parameters: the render is incomplete. */
+const incompleteRender = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): boolean =>
+	(diagnostics ?? []).some((d) => d.extra?.code === "module_not_loaded");
+
+/**
+ * Resolves a build of a dynamic template the way coderd does
+ * (dynamicparameters.ResolveParameters):
+ *
+ * 1. Render with the previous build's values. Top-level errors fail the build.
+ * 2. Start from the previous values plus the build's values, and drop the
+ *    previous value of every parameter that render 1 marks ephemeral.
+ * 3. Render with those values. Any error fails the build.
+ * 4. An immutable parameter must keep its previous value, and a monotonic
+ *    one must not go the wrong way.
+ *
+ * A stop build resolves its own (current) version the same way, so a start
+ * after a stop must use the stop's result as its previous values. Only a
+ * complete start render drops values of parameters it does not have.
+ */
+export const simulateBuild = async (
+	evaluate: Evaluate,
+	versionId: string,
+	previous: ParameterValues,
+	buildValues: ParameterValues,
+	transition: "start" | "stop" = "start",
+	/**
+	 * The version's import-time parameters (/rich-parameters). coderd's
+	 * static preview (versions imported before dynamic previews) drops a
+	 * validation block that has only min or max; the provider still
+	 * applies it, so those bounds are checked from here.
+	 */
+	importRules: readonly TemplateVersionParameter[] = [],
+): Promise<BuildSimulation> => {
+	const prev = new Map(Object.entries(previous));
+	const build = new Map(Object.entries(buildValues));
+	const first = await evaluate(versionId, previous);
+	const firstErrors = errorText(first.diagnostics);
+	if (firstErrors.length > 0) {
+		return {
+			failed: true,
+			complete: false,
+			topErrors: firstErrors,
+			errors: {},
+			parameters: [...(first.parameters ?? [])],
+			values: previous,
+		};
+	}
+	const inputs = new Map([...prev, ...build]);
+	for (const p of first.parameters ?? []) {
+		if (p.ephemeral && !build.has(p.name)) inputs.delete(p.name);
+	}
+	const final = await evaluate(versionId, Object.fromEntries(inputs));
+	const parameters = [...(final.parameters ?? [])];
+	// coderd's static preview (a version imported before dynamic previews)
+	// says so in a warning. Only then can a validation block be missing from
+	// the preview; a live preview's rules are complete (and can depend on
+	// other values), so import-time rules must not override them.
+	const staticPreview = (final.diagnostics ?? []).some(
+		(d) => d.severity === "warning" && d.summary.startsWith(STATIC_PREVIEW_WARNING),
+	);
+	const errors = new Map<string, string>();
+	const stored = new Map(inputs);
+	for (const p of parameters) {
+		const rendered = p.value.valid ? p.value.value : "";
+		if (!stored.has(p.name) && p.value.valid) stored.set(p.name, rendered);
+		const [error] = errorText(p.diagnostics);
+		const before = prev.get(p.name);
+		if (error) errors.set(p.name, error);
+		else if (!p.mutable && before !== undefined && rendered !== before) {
+			errors.set(p.name, "It cannot change after the workspace was created.");
+		} else if (before !== undefined && p.value.valid && monotonicError(p, rendered, before)) {
+			errors.set(p.name, monotonicError(p, rendered, before) as string);
+		} else if (p.required && rendered === "" && !inputs.has(p.name)) {
+			// A static preview (a version imported before dynamic previews)
+			// can report a required field as empty without a diagnostic. An
+			// explicit "" (an option such as "Disabled") is a real value.
+			errors.set(p.name, "Required.");
+		} else {
+			// coderd stores the value as supplied (not normalized), and the
+			// provider checks those bytes when it provisions.
+			const kept = stored.get(p.name);
+			const form = previewToParameter(p);
+			const rule =
+				staticPreview && (p.validations ?? []).length === 0 ? importRules.find((r) => r.name === p.name) : undefined;
+			const provider =
+				kept === undefined
+					? null
+					: (providerCheck(form, kept, before) ??
+						(rule && (rule.validation_min !== undefined || rule.validation_max !== undefined)
+							? providerCheck(
+									{
+										...rule,
+										options: [],
+										validation_regex: undefined,
+										validation_monotonic: undefined,
+										has_validation: true,
+									},
+									kept,
+									before,
+								)
+							: null));
+			if (provider) errors.set(p.name, provider);
+			else if (
+				kept !== undefined &&
+				kept !== rendered &&
+				form.validation_regex &&
+				re2Match(form.validation_regex, kept) === null
+			) {
+				// The preview changed the text (it normalizes it) and the app
+				// cannot run this rule on the stored bytes, which the provider
+				// checks: ask for the value again, so it is stored as checked.
+				errors.set(p.name, "Enter this value again: the app cannot check it against the template's rule as stored.");
+			}
+		}
+	}
+	const topErrors = errorText(final.diagnostics);
+	const complete = topErrors.length === 0 && final.parameters != null && !incompleteRender(final.diagnostics);
+	// A complete start render narrows the stored set to its parameters.
+	if (transition === "start" && complete) {
+		const names = new Set(parameters.map((p) => p.name));
+		for (const name of [...stored.keys()]) if (!names.has(name)) stored.delete(name);
+	}
+	return {
+		failed: topErrors.length > 0 || errors.size > 0,
+		complete,
+		topErrors,
+		errors: Object.fromEntries(errors),
+		parameters,
+		values: Object.fromEntries(stored),
+	};
+};
+
+/**
+ * Resolves a build of a classic template the way coderd does
+ * (codersdk.ParameterResolver.ValidateResolve): a supplied value, else the
+ * previous value (not for ephemeral parameters), else the default; then the
+ * immutable, required, option, and validation checks against the previous
+ * value. A stop keeps previous values of parameters its version lacks.
+ */
+export const simulateClassicBuild = (
+	params: readonly TemplateVersionParameter[],
+	previous: ParameterValues,
+	buildValues: ParameterValues,
+	transition: "start" | "stop" = "start",
+): { errors: Record<string, string>; values: ParameterValues } => {
+	const prev = new Map(Object.entries(previous));
+	const build = new Map(Object.entries(buildValues));
+	const errors = new Map<string, string>();
+	const stored = new Map<string, string>(transition === "start" ? [] : prev);
+	for (const p of params) {
+		const before = prev.get(p.name);
+		const given = build.get(p.name);
+		if (!p.mutable && given !== undefined && before !== undefined && given !== before) {
+			errors.set(p.name, "It cannot change after the workspace was created.");
+			continue;
+		}
+		if (p.required && given === undefined && before === undefined) {
+			errors.set(p.name, "Required.");
+			continue;
+		}
+		// coderd stores the resolved value as is (an empty value stays empty)
+		// and validates an empty optional value through its default.
+		const value = given ?? (p.ephemeral ? undefined : before) ?? p.default_value ?? "";
+		const checked = value === "" && !p.required ? (p.default_value ?? "") : value;
+		// coderd checks an empty optional value through its default, but the
+		// provider then gets the stored "" itself and checks it as a value.
+		const error = validateParameter(p, checked, before) ?? providerCheck(p, value, before);
+		if (error) errors.set(p.name, error);
+		stored.set(p.name, value);
+	}
+	return { errors: Object.fromEntries(errors), values: Object.fromEntries(stored) };
 };
 
 /** Parameter names that the preset sets. The form locks these. */
@@ -289,15 +522,17 @@ export const initialParameterValues = (
 ): ParameterValues => {
 	const fromPreset = new Map((options.preset?.Parameters ?? []).map((p) => [p.Name, p.Value]));
 	const fromPrevious = new Map((options.previous ?? []).map((p) => [p.name, p.value]));
-	const values: ParameterValues = {};
-	for (const param of params) {
-		values[param.name] =
+	// Built from entries, never by assignment: a parameter can be named
+	// "__proto__".
+	return Object.fromEntries(
+		params.map((param) => [
+			param.name,
 			fromPreset.get(param.name) ??
-			(param.ephemeral ? undefined : fromPrevious.get(param.name)) ??
-			param.default_value ??
-			"";
-	}
-	return values;
+				(param.ephemeral ? undefined : fromPrevious.get(param.name)) ??
+				param.default_value ??
+				"",
+		]),
+	);
 };
 
 /**
@@ -310,28 +545,182 @@ export const dropRetiredOptions = (
 	params: readonly TemplateVersionParameter[],
 	values: ParameterValues,
 ): ParameterValues => {
-	const next = { ...values };
+	const changes: [string, string][] = [];
 	for (const p of params) {
-		if (!p.mutable || !isListParameter(p) || p.options.length === 0) continue;
+		if (!p.mutable || !isMultiSelect(p) || p.options.length === 0) continue;
 		const allowed = new Set(p.options.map((o) => o.value));
-		const current = parseList(next[p.name] ?? "");
+		const current = parseList(valueOf(values, p.name) ?? "");
 		const kept = current.filter((v) => allowed.has(v));
-		if (kept.length !== current.length) next[p.name] = JSON.stringify(kept);
+		if (kept.length !== current.length) changes.push([p.name, JSON.stringify(kept)]);
 	}
-	return next;
+	return { ...values, ...Object.fromEntries(changes) };
 };
 
 /** True for list(string) parameters, whose value is a JSON array. */
 export const isListParameter = (param: TemplateVersionParameter): boolean =>
 	param.type === "list(string)";
 
+/**
+ * True when each list item is one option (form type "multi-select"). Other
+ * list(string) parameters with options (for example radio) pick one option
+ * whose value is a whole JSON list, as coderd checks them.
+ */
+export const isMultiSelect = (param: TemplateVersionParameter): boolean =>
+	isListParameter(param) && param.form_type === "multi-select";
+
 export const parseList = (value: string): string[] => {
 	try {
 		const parsed: unknown = JSON.parse(value || "[]");
-		return Array.isArray(parsed) ? parsed.map(String) : [];
+		return Array.isArray(parsed) ? parsed.map((v) => (v === null ? "" : String(v))) : [];
 	} catch {
 		return [];
 	}
+};
+
+/**
+ * Go's strconv.ParseFloat(value, 64) accepts it: the Terraform provider
+ * checks every number parameter this way when it provisions.
+ */
+export const isGoFloat = (value: string): boolean => {
+	// Specials: "inf" or "infinity" with an optional sign; "nan" without.
+	if (/^[+-]?(inf|infinity)$/i.test(value) || /^nan$/i.test(value)) return true;
+	if (value.includes("_") && !underscoreOK(value)) return false;
+	const plain = value.replace(/_/g, "");
+	const hex = /^([+-]?)0[xX]([0-9a-fA-F]*)(?:\.([0-9a-fA-F]*))?[pP]([+-]?\d+)$/.exec(plain);
+	if (hex) {
+		const [, , int, frac = "", exp] = hex;
+		if (int === "" && frac === "") return false;
+		let mantissa = BigInt(`0x${int || "0"}${frac}`);
+		if (mantissa === 0n) return true;
+		// Round to binary64's 53 bits (half to even), as Go does; the
+		// rounded value's highest bit must stay below 2^1024, or Go
+		// reports a range error.
+		let shift = mantissa.toString(2).length - 53;
+		if (shift > 0) {
+			const big = BigInt(shift);
+			const rest = mantissa & ((1n << big) - 1n);
+			const half = 1n << (big - 1n);
+			mantissa >>= big;
+			if (rest > half || (rest === half && (mantissa & 1n) === 1n)) mantissa += 1n;
+			if (mantissa === 1n << 53n) {
+				mantissa >>= 1n;
+				shift += 1;
+			}
+		} else shift = 0;
+		const top = mantissa.toString(2).length - 1 + shift + Number(exp) - 4 * frac.length;
+		return top < 1024;
+	}
+	// A decimal; one that overflows is a range error in Go.
+	return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(plain) && Number.isFinite(Number(plain));
+};
+
+/** Go's strconv underscoreOK: "_" only between digits, or after a base prefix. */
+const underscoreOK = (value: string): boolean => {
+	let s = value;
+	if (s.startsWith("+") || s.startsWith("-")) s = s.slice(1);
+	let saw = "^";
+	let i = 0;
+	let hexDigits = false;
+	if (s.length >= 2 && s[0] === "0" && "bBoOxX".includes(s[1])) {
+		i = 2;
+		saw = "0";
+		hexDigits = s[1] === "x" || s[1] === "X";
+	}
+	for (; i < s.length; i++) {
+		const c = s[i];
+		if ((c >= "0" && c <= "9") || (hexDigits && /[a-fA-F]/.test(c))) {
+			saw = "0";
+			continue;
+		}
+		if (c === "_") {
+			if (saw !== "0") return false;
+			saw = "_";
+			continue;
+		}
+		if (saw === "_") return false;
+		saw = "!";
+	}
+	return saw !== "_";
+};
+
+/** A JSON list of strings, or null when the value is not one (coderd's check). */
+export const parseListStrict = (value: string): string[] | null => {
+	try {
+		const parsed: unknown = JSON.parse(value);
+		// Go decodes JSON null into an empty list, and a null item into "".
+		if (parsed === null) return [];
+		if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string" || v === null)) return null;
+		return parsed.map((v) => (v === null ? "" : (v as string)));
+	} catch {
+		return null;
+	}
+};
+
+const INT64_MIN = -(2n ** 63n);
+const INT64_MAX = 2n ** 63n - 1n;
+
+/** Go's strconv.Atoi on a 64-bit platform: a signed decimal integer in range, or null. */
+export const atoi = (value: string): bigint | null => {
+	if (!/^[+-]?\d+$/.test(value)) return null;
+	const n = BigInt(value);
+	return n < INT64_MIN || n > INT64_MAX ? null : n;
+};
+
+/** coderd's monotonic rule; a previous value that is not an integer is not compared. */
+const monotonicMessage = (rule: string | null | undefined, value: bigint, previous: string | undefined) => {
+	const prev = previous === undefined ? null : atoi(previous);
+	if (!rule || prev === null) return null;
+	if (rule === "increasing" && value < prev) return `Use ${prev} or more.`;
+	if (rule === "decreasing" && value > prev) return `Use ${prev} or less.`;
+	return null;
+};
+
+const GO_TRUE = new Set(["1", "t", "T", "TRUE", "true", "True"]);
+const GO_BOOLS = new Set([...GO_TRUE, "0", "f", "F", "FALSE", "false", "False"]);
+
+/** Go's strconv.ParseBool result for display: true only for its true values. */
+export const goTrue = (value: string): boolean => GO_TRUE.has(value);
+
+/**
+ * The Terraform provider's check of a value it gets at provisioning
+ * (coder_parameter ValidateInput): options, the validation block, then the
+ * type. coderd stores values as sent, so this is the check that decides
+ * whether a build that coderd accepted can provision.
+ */
+export const providerCheck = (param: FormParameter, value: string, previous: string | undefined): string | null => {
+	if (param.options.length > 0) {
+		const allowed = new Set(param.options.map((o) => o.value));
+		const chosen = isMultiSelect(param) ? parseListStrict(value) : [value];
+		if (chosen === null || chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
+	}
+	const hasValidation =
+		param.has_validation ??
+		(!!param.validation_regex ||
+			param.validation_min !== undefined ||
+			param.validation_max !== undefined ||
+			!!param.validation_monotonic);
+	if (hasValidation) {
+		if (param.type === "bool" && value !== "true" && value !== "false") return "Choose true or false.";
+		if (param.type === "string" && param.validation_regex && re2Match(param.validation_regex, value) === false) {
+			return param.validation_error || "The value has the wrong format.";
+		}
+		if (param.type === "number") {
+			const n = atoi(value);
+			if (n === null) return param.validation_error || "Enter a whole number.";
+			if (param.validation_min !== undefined && n < BigInt(param.validation_min)) {
+				return param.validation_error || `Use ${param.validation_min} or more.`;
+			}
+			if (param.validation_max !== undefined && n > BigInt(param.validation_max)) {
+				return param.validation_error || `Use ${param.validation_max} or less.`;
+			}
+			const monotonic = monotonicMessage(param.validation_monotonic, n, previous);
+			if (monotonic) return monotonic;
+		}
+	}
+	if (param.type === "number" && !isGoFloat(value)) return param.validation_error || "Enter a number.";
+	if (param.type === "bool" && !GO_BOOLS.has(value)) return "Choose true or false.";
+	if (isListParameter(param) && parseListStrict(value) === null) return "Enter a list of values.";
+	return null;
 };
 
 /** Returns an error message, or null when the value is valid. */
@@ -340,40 +729,45 @@ export const validateParameter = (
 	value: string,
 	previous?: string,
 ): string | null => {
-	const empty = isListParameter(param) ? parseList(value).length === 0 : value === "";
-	if (empty) return param.required ? "Required." : null;
+	// Like coderd, only "" is no value; "[]" is a list the user chose.
+	if (value === "") return param.required ? "Required." : null;
 
 	if (param.options.length > 0) {
 		const allowed = new Set(param.options.map((o) => o.value));
-		// coderd checks every selected value of a list against the options.
-		const chosen = isListParameter(param) ? parseList(value) : [value];
-		if (chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
+		// coderd checks every selected value of a multi-select against the
+		// options, and any other value as a whole.
+		const chosen = isMultiSelect(param) ? parseListStrict(value) : [value];
+		if (chosen === null || chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
 	}
-	if (param.type === "number") {
-		const n = Number(value);
-		if (!Number.isFinite(n)) return "Enter a number.";
-		if (param.validation_min !== undefined && n < param.validation_min) {
+	if (isListParameter(param) && parseListStrict(value) === null) return "Enter a list of values.";
+	// Every number must parse as a float, or provisioning fails. With a rule
+	// (min, max, or monotonic), coderd also needs a whole number
+	// (Go's strconv.Atoi).
+	if (param.type === "number" && !isGoFloat(value)) return param.validation_error || "Enter a number.";
+	const hasRule =
+		param.validation_min !== undefined ||
+		param.validation_max !== undefined ||
+		!!param.validation_monotonic;
+	if (param.type === "number" && hasRule) {
+		const n = atoi(value);
+		if (n === null) return param.validation_error || "Enter a whole number.";
+		if (param.validation_min !== undefined && n < BigInt(param.validation_min)) {
 			return param.validation_error || `Use ${param.validation_min} or more.`;
 		}
-		if (param.validation_max !== undefined && n > param.validation_max) {
+		if (param.validation_max !== undefined && n > BigInt(param.validation_max)) {
 			return param.validation_error || `Use ${param.validation_max} or less.`;
 		}
-		if (previous !== undefined && previous !== "" && param.validation_monotonic) {
-			const p = Number(previous);
-			if (param.validation_monotonic === "increasing" && n < p) return `Use ${p} or more.`;
-			if (param.validation_monotonic === "decreasing" && n > p) return `Use ${p} or less.`;
-		}
+		const monotonic = monotonicMessage(param.validation_monotonic, n, previous);
+		if (monotonic) return monotonic;
 	}
 	if (param.type === "bool" && value !== "true" && value !== "false") {
 		return "Choose true or false.";
 	}
 	if (param.type === "string" && param.validation_regex) {
-		try {
-			if (!new RegExp(param.validation_regex).test(value)) {
-				return param.validation_error || "The value has the wrong format.";
-			}
-		} catch {
-			// The server checks a pattern that JavaScript cannot compile.
+		// Go's regexp semantics, in linear time. null: a pattern the matcher
+		// does not support (for example a backreference); coderd checks it.
+		if (re2Match(param.validation_regex, value) === false) {
+			return param.validation_error || "The value has the wrong format.";
 		}
 	}
 	return null;
@@ -385,19 +779,29 @@ export const validateParameters = (
 	previous?: readonly WorkspaceBuildParameter[],
 ): Record<string, string> => {
 	const prev = new Map((previous ?? []).map((p) => [p.name, p.value]));
-	const errors: Record<string, string> = {};
+	const errors: [string, string][] = [];
 	for (const param of params) {
-		const error = validateParameter(param, values[param.name] ?? "", prev.get(param.name));
-		if (error) errors[param.name] = error;
+		const error = validateParameter(param, valueOf(values, param.name) ?? "", prev.get(param.name));
+		if (error) errors.push([param.name, error]);
 	}
-	return errors;
+	return Object.fromEntries(errors);
 };
 
+/**
+ * The build values for a form. A cleared optional field means its default:
+ * coderd would store "" itself, which the provider checks as a value and
+ * can reject (for example against a regex).
+ */
 export const toBuildParameters = (
 	params: readonly TemplateVersionParameter[],
 	values: ParameterValues,
 ): WorkspaceBuildParameter[] =>
-	params.map((p) => ({ name: p.name, value: values[p.name] ?? "" }));
+	params.map((p) => {
+		const value = valueOf(values, p.name) ?? "";
+		// An option whose value is "" (for example "Disabled") is a choice.
+		const cleared = value === "" && !p.required && p.options.length === 0;
+		return { name: p.name, value: cleared ? (p.default_value ?? "") : value };
+	});
 
 /**
  * Parameters to ask for on update, before anything stops the workspace:
@@ -432,6 +836,7 @@ export const previewToParameter = (p: PreviewParameter): FormParameter => {
 	const v = p.validations[0];
 	return {
 		mask_input: p.styling?.mask_input ?? false,
+		has_validation: (p.validations ?? []).length > 0,
 		name: p.name,
 		display_name: p.display_name || undefined,
 		description: p.description,
@@ -459,10 +864,10 @@ export const previewToParameter = (p: PreviewParameter): FormParameter => {
 
 /** Error diagnostics from the server, by parameter name. */
 export const previewErrors = (params: readonly PreviewParameter[]): Record<string, string> => {
-	const errors: Record<string, string> = {};
+	const errors: [string, string][] = [];
 	for (const p of params) {
 		const d = p.diagnostics.find((x) => x.severity === "error");
-		if (d) errors[p.name] = d.detail || d.summary;
+		if (d) errors.push([p.name, d.detail || d.summary]);
 	}
-	return errors;
+	return Object.fromEntries(errors);
 };

@@ -49,7 +49,7 @@ export const usePushNotifications = () => {
 		const attempt = () => {
 			if (cancelled || registered || running) return running ?? Promise.resolve();
 			running = (async () => {
-				await retryPendingDeletes(client, client.baseURL).catch(() => undefined);
+				await retryPendingDeletes(client, client.baseURL, { waitForConditional: false }).catch(() => undefined);
 				if (cancelled) return;
 				const result = await registerForPush(client, () => cancelled, startGeneration);
 				registered = result.status === "registered" || result.status === "denied" || result.status === "unsupported";

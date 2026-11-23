@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	KeyboardAvoidingView,
@@ -24,9 +24,11 @@ import {
 } from "@/api/workspaces";
 import { useClient, useSession } from "@/auth/session";
 import { useSplit } from "@/layout/split";
+import { useDebounced } from "@/lib/useDebounced";
 import { colors, space } from "@/theme";
 import {
 	defaultWorkspaceName,
+	type FormParameter,
 	initialParameterValues,
 	type ParameterValues,
 	presetParameterNames,
@@ -35,6 +37,8 @@ import {
 	toBuildParameters,
 	validateParameters,
 	validateWorkspaceName,
+	hasValue,
+	providerCheck,
 } from "@/workspace/model";
 import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -70,16 +74,6 @@ function TemplateStep({ onPick }: { onPick: (t: Template) => void }) {
 			))}
 		</>
 	);
-}
-
-/** The value, after it has stayed the same for `ms`. */
-function useDebounced<T>(value: T, ms: number): T {
-	const [settled, setSettled] = useState(value);
-	useEffect(() => {
-		const timer = setTimeout(() => setSettled(value), ms);
-		return () => clearTimeout(timer);
-	}, [value, ms]);
-	return settled;
 }
 
 function DetailsStep({
@@ -123,9 +117,15 @@ function DetailsStep({
 	// Null until the user picks; then the default preset applies.
 	const [presetId, setPresetId] = useState<string | null | undefined>(undefined);
 	const [edited, setEdited] = useState<ParameterValues>({});
+	// Free-text fields the user cleared. An option whose value is "" is a
+	// choice, not a clear, so it is not in this set.
+	const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	// Changes after a create request make its errors stale: a late response
+	// then sets no field errors.
+	const selection = useRef(0);
 	// Show the server's errors for a field only after the user changed it or
 	// tried to create, not on a fresh form.
 	const [attempted, setAttempted] = useState(false);
@@ -135,9 +135,13 @@ function DetailsStep({
 		presetId === undefined
 			? (presets.find((p) => p.Default) ?? null)
 			: (presets.find((p) => p.ID === presetId) ?? null);
-	// What the user chose: preset values win over edits.
-	const chosen: ParameterValues = { ...edited };
-	for (const p of preset?.Parameters ?? []) chosen[p.Name] = p.Value;
+	// What the user chose. A cleared free-text field is absent, so the
+	// server resolves its default with the other values (a default can
+	// depend on them). Preset values win.
+	const chosen: ParameterValues = {
+		...Object.fromEntries(Object.entries(edited).filter(([n, v]) => !(v === "" && cleared.has(n)))),
+		...Object.fromEntries((preset?.Parameters ?? []).map((p) => [p.Name, p.Value])),
+	};
 	const inputs = useDebounced(JSON.stringify(chosen), 300);
 
 	const evaluated = useQuery({
@@ -191,15 +195,62 @@ function DetailsStep({
 		Object.entries(serverErrors).filter(([n]) => attempted || n in edited),
 	);
 	const locked = presetParameterNames(preset);
-	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...chosen };
+	// What the form shows: a cleared field stays empty while the user types.
+	// Create sends a cleared optional field as the default that the server
+	// resolved for it (toBuildParameters), the value the preview checked.
+	const values: ParameterValues = {
+		...initialParameterValues(parameters, { preset }),
+		...edited,
+		...Object.fromEntries((preset?.Parameters ?? []).map((p) => [p.Name, p.Value])),
+	};
+
+	// A field that masks its input never shows error text, which can quote
+	// the value. Saved errors are redacted when they are saved, so a later
+	// change of the field's masking cannot reveal them.
+	const redact = (found: Record<string, string>) =>
+		Object.fromEntries(
+			Object.entries(found).map(([n, e]) => [
+				n,
+				(parameters.find((p) => p.name === n) as FormParameter | undefined)?.mask_input ? "The value is not valid." : e,
+			]),
+		);
+	// A preset changes values, so earlier errors no longer apply.
+	const choosePreset = (id: string | null) => {
+		selection.current += 1;
+		setPresetId(id);
+		setErrors({});
+		setError(null);
+	};
 
 	const submit = async () => {
 		if (evaluating) return;
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
-		const paramErrors = { ...serverErrors, ...validateParameters(parameters, values) };
+		// A dynamic template's rules ran on the server. coderd stores what the
+		// user typed as sent, and the provider checks those bytes, so typed
+		// values also get the provider's checks locally.
+		const paramErrors = dynamic
+			? {
+					...serverErrors,
+					// A static preview (a version imported before dynamic
+					// previews) can report a required field as empty without a
+					// diagnostic.
+					...Object.fromEntries(
+						(evaluated.data?.parameters ?? [])
+							.filter((p) => p.required && !hasValue(chosen, p.name) && (!p.value.valid || p.value.value === ""))
+							.map((p) => [p.name, "Required."]),
+					),
+					...Object.fromEntries(
+						parameters.flatMap((p) => {
+							if (!hasValue(chosen, p.name)) return [];
+							const error = providerCheck(p, chosen[p.name], undefined);
+							return error ? [[p.name, error]] : [];
+						}),
+					),
+				}
+			: validateParameters(parameters, values);
 		setNameError(nameErr);
-		setErrors(paramErrors);
+		setErrors(redact(paramErrors));
 		setError(null);
 		if (evaluationErrors.length > 0) {
 			setError(evaluationErrors.join(" "));
@@ -210,26 +261,59 @@ function DetailsStep({
 			return;
 		}
 		setBusy(true);
+		const sent = selection.current;
 		try {
 			const ws = await createWorkspace(client, {
 				template_version_id: versionId,
 				name,
-				rich_parameter_values: toBuildParameters(parameters, values),
+				// A dynamic template gets exactly the inputs the preview
+				// evaluated (a cleared field stays absent, so coderd resolves its
+				// default the same way). A classic one gets every field.
+				rich_parameter_values: dynamic
+					? Object.entries(chosen).map(([name, value]) => ({ name, value }))
+					: toBuildParameters(parameters, values),
 				template_version_preset_id: preset?.ID,
 			});
 			storeWorkspace(queryClient, ws);
 			void queryClient.invalidateQueries({ queryKey: workspacesQueryKey });
 			onCreated(ws.id);
 		} catch (err) {
-			if (err instanceof ApiError && err.validations.length > 0) {
-				const next: Record<string, string> = {};
-				for (const v of err.validations) {
-					if (v.field === "name") setNameError(v.detail);
-					else next[v.field] = v.detail;
-				}
-				setErrors(next);
+			if (sent !== selection.current) {
+				setError("The workspace was not created. Check the values, then try again.");
+				return;
 			}
-			setError(err instanceof Error ? err.message : "The workspace was not created.");
+			if (err instanceof ApiError && err.validations.length > 0) {
+				// coderd names a parameter's error by the parameter's name, and a
+				// template can have a parameter called "name". Parameter errors
+				// come with "Unable to validate parameter(s)"; only other
+				// responses describe the workspace name.
+				const forParameters = /^Unable to validate parameter/.test(err.message);
+				// Workspace tag and preset errors name tags and presets, not
+				// fields of this form: they show in the message below.
+				const forTemplate = /^Unable to (parse workspace tags|validate presets)/.test(err.message);
+				const name = forParameters || forTemplate ? undefined : err.validations.find((v) => v.field === "name");
+				if (name) setNameError(name.detail);
+				if (!forTemplate) {
+					setErrors(
+						redact(
+							Object.fromEntries(
+								err.validations
+									.filter((v) => forParameters || v.field !== "name")
+									.map((v) => [v.field, v.detail]),
+							),
+						),
+					);
+				}
+			}
+			const tagDetails =
+				err instanceof ApiError && /^Unable to (parse workspace tags|validate presets)/.test(err.message)
+					? err.validations.map((v) => `${v.field}: ${v.detail}`)
+					: [];
+			setError(
+				err instanceof Error
+					? [err.message, ...tagDetails].join(" ")
+					: "The workspace was not created.",
+			);
 		} finally {
 			setBusy(false);
 		}
@@ -242,6 +326,7 @@ function DetailsStep({
 				style={formStyles.input}
 				value={name}
 				onChangeText={(t) => {
+					selection.current += 1;
 					setName(t);
 					setNameError(null);
 				}}
@@ -254,14 +339,14 @@ function DetailsStep({
 			{presets.length > 0 ? (
 				<>
 					<Text style={formStyles.section}>Preset</Text>
-					<Choice label="None" selected={!preset} onPress={() => setPresetId(null)} />
+					<Choice label="None" selected={!preset} onPress={() => choosePreset(null)} />
 					{presets.map((p) => (
 						<Choice
 							key={p.ID}
 							label={p.Name}
 							detail={p.Description || undefined}
 							selected={preset?.ID === p.ID}
-							onPress={() => setPresetId(p.ID)}
+							onPress={() => choosePreset(p.ID)}
 						/>
 					))}
 				</>
@@ -273,10 +358,21 @@ function DetailsStep({
 					<ParameterForm
 						parameters={parameters}
 						values={values}
-						errors={{ ...shownServerErrors, ...errors }}
+						// Redacted again here: masking can change after an error
+						// was saved.
+						errors={redact({ ...shownServerErrors, ...errors })}
 						locked={locked}
+						normalize={dynamic}
 						onChange={(n, v) => {
+							selection.current += 1;
 							setEdited((prev) => ({ ...prev, [n]: v }));
+							const isText = (parameters.find((p) => p.name === n)?.options.length ?? 0) === 0;
+							setCleared((prev) => {
+								const next = new Set(prev);
+								if (v === "" && isText) next.add(n);
+								else next.delete(n);
+								return next;
+							});
 							setErrors((prev) => {
 								const { [n]: _removed, ...rest } = prev;
 								return rest;

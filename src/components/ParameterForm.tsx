@@ -1,7 +1,15 @@
 import { StyleSheet, Switch, Text, TextInput, View } from "react-native";
 
 import { colors, space } from "@/theme";
-import { type FormParameter, isListParameter, type ParameterValues, parseList } from "@/workspace/model";
+import {
+	type FormParameter,
+	goTrue,
+	isListParameter,
+	isMultiSelect,
+	type ParameterValues,
+	parseList,
+	valueOf,
+} from "@/workspace/model";
 
 import { Choice, formStyles } from "./Choice";
 
@@ -11,6 +19,7 @@ function Field({
 	error,
 	locked,
 	lockedHint,
+	normalize,
 	onChange,
 }: {
 	param: FormParameter;
@@ -18,6 +27,7 @@ function Field({
 	error?: string;
 	locked: boolean;
 	lockedHint: string;
+	normalize: boolean;
 	onChange: (value: string) => void;
 }) {
 	const label = param.display_name || param.name;
@@ -28,9 +38,10 @@ function Field({
 	if (isBool) {
 		control = (
 			<View style={styles.switchRow}>
-				<Text style={styles.switchLabel}>{value === "true" ? "On" : "Off"}</Text>
+				{/* Go's true values (1, t, TRUE, ...) show On; a change sends "true" or "false". */}
+				<Text style={styles.switchLabel}>{goTrue(value) ? "On" : "Off"}</Text>
 				<Switch
-					value={value === "true"}
+					value={goTrue(value)}
 					onValueChange={(on) => onChange(on ? "true" : "false")}
 					disabled={locked}
 					accessibilityLabel={label}
@@ -38,7 +49,10 @@ function Field({
 			</View>
 		);
 	} else if (param.options.length > 0) {
-		const selected = isList ? parseList(value) : [value];
+		// A multi-select picks several options; any other field picks one
+		// option, whose value can be a whole list.
+		const multiple = isMultiSelect(param);
+		const selected = multiple ? parseList(value) : [value];
 		control = (
 			<View style={styles.choices}>
 				{param.options.map((o) => {
@@ -49,10 +63,10 @@ function Field({
 							label={o.name || o.value}
 							detail={o.description || undefined}
 							selected={on}
-							multiple={isList}
+							multiple={multiple}
 							disabled={locked}
 							onPress={() => {
-								if (!isList) return onChange(o.value);
+								if (!multiple) return onChange(o.value);
 								const next = on ? selected.filter((v) => v !== o.value) : [...selected, o.value];
 								onChange(JSON.stringify(next));
 							}}
@@ -70,7 +84,7 @@ function Field({
 				onChangeText={(text) =>
 					onChange(
 						JSON.stringify(
-							text
+							(normalize ? nfc(text) : text)
 								.split(",")
 								.map((t) => t.trim())
 								.filter(Boolean),
@@ -91,7 +105,9 @@ function Field({
 			<TextInput
 				style={[formStyles.input, multiline && styles.multiline, locked && styles.locked]}
 				value={value}
-				onChangeText={onChange}
+				// Composed Unicode (NFC), as HCL reads strings: the preview, coderd,
+				// and the provider then all see the same text.
+				onChangeText={(text) => onChange(normalize ? nfc(text) : text)}
 				// A masked default is a secret too; never show it as a hint.
 				placeholder={param.mask_input ? undefined : param.default_value || undefined}
 				placeholderTextColor={colors.tertiaryLabel}
@@ -126,12 +142,22 @@ function Field({
 }
 
 /** Form fields for template build parameters. */
+/** NFC form of `text` (unchanged where the engine cannot normalize). */
+const nfc = (text: string) => {
+	try {
+		return text.normalize("NFC");
+	} catch {
+		return text;
+	}
+};
+
 export function ParameterForm({
 	parameters,
 	values,
 	errors,
 	locked = new Set(),
 	lockedHint = "Set by the preset.",
+	normalize = false,
 	onChange,
 }: {
 	parameters: readonly FormParameter[];
@@ -141,6 +167,11 @@ export function ParameterForm({
 	locked?: Set<string>;
 	/** Why locked fields cannot change. */
 	lockedHint?: string;
+	/**
+	 * Store typed text in NFC, as HCL reads strings (dynamic templates).
+	 * Classic templates keep text exactly as entered.
+	 */
+	normalize?: boolean;
 	onChange: (name: string, value: string) => void;
 }) {
 	return (
@@ -149,10 +180,11 @@ export function ParameterForm({
 				<Field
 					key={p.name}
 					param={p}
-					value={values[p.name] ?? ""}
-					error={errors[p.name]}
+					value={valueOf(values, p.name) ?? ""}
+					error={valueOf(errors, p.name)}
 					locked={locked.has(p.name)}
 					lockedHint={lockedHint}
+					normalize={normalize}
 					onChange={(v) => onChange(p.name, v)}
 				/>
 			))}

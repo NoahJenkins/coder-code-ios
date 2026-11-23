@@ -13,12 +13,16 @@ import * as SecureStore from "expo-secure-store";
 import { ApiError, type CoderClient } from "@/api/client";
 
 const DEVICE_KEY = "coder.push.device.v1";
+/** The saved registration's generation (servers that report one). */
+const GENERATION_KEY = "coder.push.device-generation.v1";
 /** Device rows that a sign-out could not delete, to retry at the next sign-in. */
 const PENDING_KEY = "coder.push.pending-deletes.v1";
 
 interface PendingDelete {
 	baseURL: string;
 	deviceId: string;
+	/** The registration to delete; absent for servers without generations. */
+	generation?: number;
 }
 
 const readPending = async (): Promise<PendingDelete[]> => {
@@ -34,7 +38,10 @@ const writePending = (pending: PendingDelete[]) =>
 		? SecureStore.setItemAsync(PENDING_KEY, JSON.stringify(pending))
 		: SecureStore.deleteItemAsync(PENDING_KEY);
 
-const samePending = (a: PendingDelete, b: PendingDelete) => a.baseURL === b.baseURL && a.deviceId === b.deviceId;
+// The generation is part of an entry: a newer registration of the same row
+// needs its own delete.
+const samePending = (a: PendingDelete, b: PendingDelete) =>
+	a.baseURL === b.baseURL && a.deviceId === b.deviceId && a.generation === b.generation;
 
 /**
  * Runs queue changes one at a time. Each change reads the current queue and
@@ -55,6 +62,8 @@ export interface PushDevice {
 	environment: "sandbox" | "production";
 	created_at: string;
 	updated_at: string;
+	/** Increments on every registration; older servers do not send it. */
+	generation?: number;
 }
 
 export type PushRegistration =
@@ -84,7 +93,12 @@ const apnsEnvironment = async (): Promise<"sandbox" | "production"> => {
  * waits for it before it cleans up, so a registration cannot finish (and
  * save a device row) after the cleanup ran.
  */
-let current: { cancelled: boolean; done: Promise<unknown> } | null = null;
+interface RunningRegistration {
+	cancelled: boolean;
+	done: Promise<unknown>;
+	cancelWait?: Promise<void>;
+}
+let current: RunningRegistration | null = null;
 
 /**
  * Increments at every sign-out. A registration started under an older
@@ -97,24 +111,21 @@ let generation = 0;
 export const pushGeneration = (): number => generation;
 
 /**
- * Closes registration for the ending session, then waits for a running
- * registration to settle. The generation changes before the first await, so
- * nothing can start registering in between.
- */
-/**
  * The key for ordering registrations: the server's deployment ID, so every
  * URL for one deployment shares one order. Null when it cannot be read; then
  * registration waits for a later attempt instead of using a different key,
  * which could put two sessions' POSTs in different orders.
  */
-const deploymentIds = new Map<string, string>();
+// Cached per API client, which is per session: a URL can point at another
+// deployment in a later session, so every session reads the ID again.
+const deploymentIds = new WeakMap<CoderClient, string>();
 const deploymentKey = async (client: CoderClient): Promise<string | null> => {
-	const known = deploymentIds.get(client.baseURL);
+	const known = deploymentIds.get(client);
 	if (known) return known;
 	try {
 		const info = await client.request<{ deployment_id?: string }>("GET", "/api/v2/buildinfo");
 		if (info?.deployment_id) {
-			deploymentIds.set(client.baseURL, info.deployment_id);
+			deploymentIds.set(client, info.deployment_id);
 			return info.deployment_id;
 		}
 	} catch {
@@ -123,13 +134,68 @@ const deploymentKey = async (client: CoderClient): Promise<string | null> => {
 	return null;
 };
 
-/** Registration POSTs per deployment, one after another in call order. */
-const postChains = new Map<string, Promise<unknown>>();
-const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => {
-	const run = (postChains.get(baseURL) ?? Promise.resolve()).then(post, post);
-	postChains.set(baseURL, run.catch(() => undefined));
+/**
+ * Device POSTs and DELETEs per deployment, one after another in call order.
+ * A DELETE from a sign-out must not land after the next session's POST of
+ * the same device row (for example through another URL of the deployment).
+ */
+const deviceChains = new Map<string, Promise<unknown>>();
+const serialPost = <T,>(key: string, request: () => Promise<T>): Promise<T> => {
+	const run = (deviceChains.get(key) ?? Promise.resolve()).then(request, request);
+	deviceChains.set(key, run.catch(() => undefined));
 	return run;
 };
+
+/**
+ * Deletes a device registration. With its generation, the server deletes
+ * only that registration: a DELETE that lands after the next session
+ * registered the device again changes nothing, so it needs no ordering and
+ * never holds up a registration. Without one (an older server), the DELETE
+ * goes in the deployment's order with the registration POSTs, and without
+ * the deployment ID it is not sent: returns false, and the caller keeps it
+ * pending.
+ */
+const serialDelete = async (client: CoderClient, deviceId: string, generation?: number): Promise<boolean> => {
+	if (typeof generation === "number") {
+		try {
+			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${deviceId}/registrations/${generation}`);
+			return true;
+		} catch (err) {
+			// A replica without the route (during a rolling upgrade) answers
+			// "Route not found". An unconditional DELETE could remove a newer
+			// registration that lands first, so keep this one pending until a
+			// replica with the route answers.
+			if (err instanceof ApiError && err.status === 404 && err.message === "Route not found.") return false;
+			throw err;
+		}
+	}
+	const key = await deploymentKey(client);
+	if (!key) return false;
+	await serialPost(key, () => client.request<void>("DELETE", `/api/v2/users/me/push-devices/${deviceId}`));
+	return true;
+};
+
+/** The saved registration's generation, if the server reported one. */
+const savedGeneration = async (): Promise<number | undefined> => {
+	const raw = await SecureStore.getItemAsync(GENERATION_KEY).catch(() => null);
+	const n = raw === null ? Number.NaN : Number(raw);
+	return Number.isSafeInteger(n) ? n : undefined;
+};
+
+/** Clears the saved device only if it is still this one (not a newer session's). */
+const clearDeviceId = async (id: string) => {
+	if ((await SecureStore.getItemAsync(DEVICE_KEY).catch(() => null)) === id) {
+		await SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined);
+		await SecureStore.deleteItemAsync(GENERATION_KEY).catch(() => undefined);
+	}
+};
+
+/**
+ * How long sign-out waits for its DELETE. It can queue behind a stalled
+ * registration POST; after this the delete stays pending for a later
+ * sign-in to that deployment.
+ */
+const DELETE_WAIT_MS = 3_000;
 
 /**
  * How long sign-out waits for a running registration. The APNs token request
@@ -138,19 +204,29 @@ const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => 
  */
 const CANCEL_WAIT_MS = 3_000;
 
-export const cancelPushRegistration = async (): Promise<void> => {
+/**
+ * Closes registration for the ending session, then waits for a running
+ * registration to settle. The generation changes before the first await, so
+ * nothing can start registering in between.
+ */
+export const cancelPushRegistration = (): Promise<void> => {
 	generation++;
 	const running = current;
-	if (!running) return;
+	if (!running) return Promise.resolve();
 	running.cancelled = true;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	await Promise.race([
-		running.done.catch(() => undefined),
-		new Promise((resolve) => {
-			timer = setTimeout(resolve, CANCEL_WAIT_MS);
-		}),
-	]);
-	clearTimeout(timer);
+	// One wait per registration: sign-out can call this twice (the sidebar,
+	// then the session), and the second call shares the first wait.
+	running.cancelWait ??= (async () => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			running.done.catch(() => undefined),
+			new Promise((resolve) => {
+				timer = setTimeout(resolve, CANCEL_WAIT_MS);
+			}),
+		]);
+		clearTimeout(timer);
+	})();
+	return running.cancelWait;
 };
 
 export const registerForPush = (
@@ -160,7 +236,7 @@ export const registerForPush = (
 	/** The session's generation (`pushGeneration()` when it started). */
 	startGeneration: number = generation,
 ): Promise<PushRegistration> => {
-	const run: { cancelled: boolean; done: Promise<unknown> } = { cancelled: false, done: Promise.resolve() };
+	const run: RunningRegistration = { cancelled: false, done: Promise.resolve() };
 	const isCancelled = () => run.cancelled || cancelled() || startGeneration !== generation;
 	const done = registerOnce(client, isCancelled).finally(() => {
 		if (current === run) current = null;
@@ -174,8 +250,11 @@ const registerOnce = async (
 	client: CoderClient,
 	cancelled: () => boolean,
 ): Promise<PushRegistration> => {
+	// An ended session must not even show the permission prompt.
+	if (cancelled()) return { status: "unavailable" };
 	let permission = await Notifications.getPermissionsAsync();
 	if (permission.status !== "granted" && permission.canAskAgain) {
+		if (cancelled()) return { status: "unavailable" };
 		permission = await Notifications.requestPermissionsAsync({
 			ios: { allowAlert: true, allowBadge: false, allowSound: true },
 		});
@@ -222,14 +301,23 @@ const registerOnce = async (
 			// The session ended while the POST ran (sign-out may not have
 			// waited for it). Queue the new row for deletion instead of
 			// keeping it.
-			const entry = { baseURL: client.baseURL, deviceId: device.id };
+			const entry = { baseURL: client.baseURL, deviceId: device.id, generation: device.generation };
 			await withQueue(async () => {
 				const pending = await readPending();
 				if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
 			}).catch(() => undefined);
+			// A sign-out of this deployment still running (with a session that
+			// can authenticate) deletes it now, within its time limit.
+			if (cleanup && cleanup.baseURL === client.baseURL) {
+				const { client: live } = cleanup;
+				cleanup.tasks.push(retryPendingDeletes(live, live.baseURL).catch(() => undefined));
+			}
 			return { status: "unavailable" };
 		}
 		await SecureStore.setItemAsync(DEVICE_KEY, device.id);
+		if (typeof device.generation === "number") {
+			await SecureStore.setItemAsync(GENERATION_KEY, String(device.generation));
+		} else await SecureStore.deleteItemAsync(GENERATION_KEY).catch(() => undefined);
 		return { status: "registered", device };
 	} catch (err) {
 		if (err instanceof ApiError && err.status === 404) return { status: "unsupported" };
@@ -242,16 +330,48 @@ const registerOnce = async (
  * server cannot be reached, `forgetPushOnDevice` keeps a record so the next
  * sign-in to that deployment retries the delete.
  */
+/**
+ * The sign-out cleanup running now. A registration that finishes during it
+ * (its POST outlived the cancellation wait) adds the delete of its own row,
+ * so that row goes while the session can still authenticate.
+ */
+let cleanup: { baseURL: string; client: CoderClient; tasks: Promise<unknown>[] } | null = null;
+
 export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
-	if (!id) return;
-	try {
-		await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${id}`);
-		await SecureStore.deleteItemAsync(DEVICE_KEY);
-	} catch (err) {
-		// Already gone counts as done.
-		if (err instanceof ApiError && err.status === 404) await SecureStore.deleteItemAsync(DEVICE_KEY);
+	const generation = await savedGeneration();
+	let deleted = false;
+	const deleteSaved = id
+		? (async () => {
+				try {
+					deleted = await serialDelete(client, id, generation);
+				} catch (err) {
+					// Already gone counts as done.
+					deleted = err instanceof ApiError && err.status === 404;
+				}
+			})()
+		: Promise.resolve();
+	// A registration that finished while sign-out waited for it queued its
+	// own row (with its generation): delete it now too.
+	const pending = retryPendingDeletes(client, client.baseURL).catch(() => undefined);
+	const own = { baseURL: client.baseURL, client, tasks: [deleteSaved, pending] as Promise<unknown>[] };
+	cleanup = own;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const slow = new Promise<"slow">((resolve) => {
+		timer = setTimeout(() => resolve("slow"), DELETE_WAIT_MS);
+	});
+	// Wait for every task, including ones added meanwhile, within the limit.
+	let waited = 0;
+	while (waited < own.tasks.length) {
+		const batch = own.tasks.slice(waited);
+		waited = own.tasks.length;
+		if ((await Promise.race([Promise.all(batch).then(() => "done" as const), slow])) === "slow") break;
 	}
+	clearTimeout(timer);
+	if (cleanup === own) cleanup = null;
+	// Not done in time (or not sent): the saved ID stays, so sign-out keeps
+	// a pending delete. A DELETE that finishes later changes nothing here.
+	if (id && deleted) await clearDeviceId(id);
 };
 
 /**
@@ -263,7 +383,7 @@ export const unregisterPush = async (client: CoderClient): Promise<void> => {
 export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY).catch(() => null);
 	if (id && baseURL) {
-		const entry = { baseURL, deviceId: id };
+		const entry = { baseURL, deviceId: id, generation: await savedGeneration() };
 		await withQueue(async () => {
 			const pending = await readPending();
 			if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
@@ -275,6 +395,7 @@ export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> 
 		// Push was never set up (for example in the simulator).
 	}
 	await SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined);
+	await SecureStore.deleteItemAsync(GENERATION_KEY).catch(() => undefined);
 };
 
 /**
@@ -282,25 +403,44 @@ export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> 
  * not finish. A delete that the server refuses (the row belongs to another
  * user, or is gone) is dropped: only that user could remove it.
  */
-export const retryPendingDeletes = async (client: CoderClient, baseURL: string): Promise<void> => {
+export const retryPendingDeletes = async (
+	client: CoderClient,
+	baseURL: string,
+	options: { waitForConditional?: boolean } = { waitForConditional: true },
+): Promise<void> => {
 	const mine = (await withQueue(readPending)).filter((p) => p.baseURL === baseURL);
-	const resolved: PendingDelete[] = [];
-	for (const p of mine) {
-		try {
-			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${p.deviceId}`);
-			resolved.push(p);
-		} catch (err) {
-			// Drop the entry only when the row is gone or belongs to another
-			// account (404). Keep it on network, auth, and server errors.
-			if (err instanceof ApiError && err.status === 404) resolved.push(p);
-		}
+	const settle = async (entries: PendingDelete[]) => {
+		const resolved: PendingDelete[] = [];
+		await Promise.all(
+			entries.map(async (p) => {
+				try {
+					// Not sent without the deployment ID: keep it for the next try.
+					if (await serialDelete(client, p.deviceId, p.generation)) resolved.push(p);
+				} catch (err) {
+					// Drop the entry only when the row is gone or belongs to
+					// another account (404). Keep it on network, auth, and server
+					// errors.
+					if (err instanceof ApiError && err.status === 404) resolved.push(p);
+				}
+			}),
+		);
+		if (resolved.length === 0) return;
+		// Remove only what this retry resolved, from the queue as it is now.
+		await withQueue(async () => {
+			const now = await readPending();
+			await writePending(now.filter((e) => !resolved.some((r) => samePending(r, e))));
+		}).catch(() => undefined);
+	};
+	// A DELETE with a generation cannot remove a newer registration, so a
+	// registration need not wait for it (a stalled one would hold it up).
+	// A DELETE without one is ordered with the registration POSTs anyway.
+	const conditional = settle(mine.filter((p) => typeof p.generation === "number"));
+	const legacy = settle(mine.filter((p) => typeof p.generation !== "number"));
+	if (options.waitForConditional) await Promise.all([conditional, legacy]);
+	else {
+		void conditional.catch(() => undefined);
+		await legacy;
 	}
-	if (resolved.length === 0) return;
-	// Remove only what this retry resolved, from the queue as it is now.
-	await withQueue(async () => {
-		const now = await readPending();
-		await writePending(now.filter((e) => !resolved.some((r) => samePending(r, e))));
-	}).catch(() => undefined);
 };
 
 /** Reads the chat ID from a notification sent by coderd/apnspush. */
