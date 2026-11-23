@@ -121,7 +121,7 @@ export function NewChatSheet({
 						)}
 					</Pressable>
 				</View>
-				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
 					<TextInput
 						style={styles.prompt}
 						value={prompt}

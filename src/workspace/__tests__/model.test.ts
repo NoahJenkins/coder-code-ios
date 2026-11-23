@@ -317,3 +317,26 @@ describe("second review fixes", () => {
 		expect(p.mask_input).toBe(true);
 	});
 });
+
+describe("third review fixes", () => {
+	const { validateParameter: check, timeKey, isOlderWorkspace } =
+		jest.requireActual<typeof import("../model")>("../model");
+
+	it("rejects a stored list value whose option was removed", () => {
+		const ides = param({
+			name: "ides",
+			type: "list(string)",
+			options: [{ value: "GO" } as never, { value: "PY" } as never],
+		});
+		expect(check(ides, JSON.stringify(["GO"]))).toBeNull();
+		expect(check(ides, JSON.stringify(["GO", "RUBY"]))).toBe("Choose one of the options.");
+	});
+
+	it("orders times by microseconds, not only milliseconds", () => {
+		expect(timeKey("2026-01-01T00:00:00.123456Z") > timeKey("2026-01-01T00:00:00.123455Z")).toBe(true);
+		expect(timeKey("2026-01-01T00:00:01Z") > timeKey("2026-01-01T00:00:00.999999Z")).toBe(true);
+		const snap = (t: string) =>
+			({ latest_build: { build_number: 1, updated_at: t, job: {} } }) as unknown as Workspace;
+		expect(isOlderWorkspace(snap("2026-01-01T00:00:00.123455Z"), snap("2026-01-01T00:00:00.123456Z"))).toBe(true);
+	});
+});

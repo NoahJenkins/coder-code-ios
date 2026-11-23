@@ -212,6 +212,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 			}
 			if (!urlOK) {
 				await save(null);
+				// Unregister push on the phone too. No request goes to the
+				// refused URL.
+				await forgetPushOnDevice(null);
 				setState({ status: "signedOut" });
 				return;
 			}

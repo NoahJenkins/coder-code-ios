@@ -35,6 +35,8 @@ import {
 } from "./model";
 
 export const workspacesQueryKey = ["workspaces", "me"] as const;
+/** Deleted workspaces seen on a watch socket, so an older poll cannot bring them back. */
+const deletedQueryKey = ["workspaces", "deleted"] as const;
 export const workspaceQueryKey = (id: string) => ["workspace", id] as const;
 
 /** Applies a fresh workspace to the list. A deleted workspace leaves it. */
@@ -54,6 +56,9 @@ export const mergeWorkspace = (list: WorkspacesResponse, ws: Workspace): Workspa
  * snapshot (for example a slow REST response after a watch event) is ignored.
  */
 export const storeWorkspace = (queryClient: QueryClient, ws: Workspace) => {
+	if (ws.latest_build.status === "deleted") {
+		queryClient.setQueryData<Record<string, Workspace>>(deletedQueryKey, (prev) => ({ ...prev, [ws.id]: ws }));
+	}
 	queryClient.setQueryData<Workspace>(workspaceQueryKey(ws.id), (prev) =>
 		prev && isOlderWorkspace(ws, prev) ? prev : ws,
 	);
@@ -73,17 +78,22 @@ export const useWorkspaces = () => {
 		queryKey: workspacesQueryKey,
 		queryFn: async ({ signal }) => {
 			const fresh = await listWorkspaces(client, signal);
-			// A watch event can be newer than this list. Keep the newer one.
+			// A watch event can be newer than this list. Keep the newer one,
+			// and keep out a workspace that a newer event showed as deleted.
 			const cached = new Map(
 				(queryClient.getQueryData<WorkspacesResponse>(workspacesQueryKey)?.workspaces ?? []).map((w) => [w.id, w]),
 			);
-			return {
-				...fresh,
-				workspaces: fresh.workspaces.map((w) => {
+			const deleted = queryClient.getQueryData<Record<string, Workspace>>(deletedQueryKey) ?? {};
+			const workspaces = fresh.workspaces
+				.filter((w) => {
+					const gone = deleted[w.id];
+					return !gone || isOlderWorkspace(gone, w);
+				})
+				.map((w) => {
 					const c = cached.get(w.id);
 					return c && isOlderWorkspace(w, c) ? c : w;
-				}),
-			};
+				});
+			return { ...fresh, workspaces, count: workspaces.length };
 		},
 		refetchInterval: (query) =>
 			query.state.data?.workspaces.some((w) => isTransitioning(w.latest_build.status))
@@ -258,10 +268,15 @@ export const useWorkspaceActions = () => {
 
 	/** Starts the new template version, or asks for missing parameters. */
 	/**
-	 * Starts the new template version, or asks for missing parameters. A
-	 * running workspace gets one stop build with a chained start (on_success),
-	 * so coderd starts it right after the stop and no other build can come
-	 * between them.
+	 * Starts the new template version, or asks for missing parameters.
+	 *
+	 * It stops, waits for that stop build, then starts the checked version
+	 * (pinned). It does not use a chained start (on_success): coderd checks
+	 * the chained start's parameters only after the stop, so a rejected
+	 * update would leave the workspace stopped with no error. A start error
+	 * here is reported, and the form stays open. Like the web UI, this leaves
+	 * a short gap between the stop and the start; closing it needs a pinned
+	 * chained start, which needs template admin rights.
 	 */
 	const update = useCallback(
 		async (ws: Workspace, values?: WorkspaceBuildParameter[], versionId?: string) => {
@@ -288,21 +303,16 @@ export const useWorkspaceActions = () => {
 					return;
 				}
 			}
+			const wasRunning = ws.latest_build.status === "running";
+			await stopAndWait(ws);
 			try {
-				if (ws.latest_build.status === "running") {
-					// The chained start uses the template's active version.
-					await createWorkspaceBuild(client, ws.id, {
-						transition: "stop",
-						on_success: { transition: "start", rich_parameter_values: values ?? [] },
-					});
-				} else {
-					await createWorkspaceBuild(client, ws.id, {
-						transition: "start",
-						template_version_id: targetVersion,
-						rich_parameter_values: values ?? [],
-					});
-				}
+				await createWorkspaceBuild(client, ws.id, {
+					transition: "start",
+					template_version_id: targetVersion,
+					rich_parameter_values: values ?? [],
+				});
 			} catch (err) {
+				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
 				if (err instanceof ApiError && err.status === 400) {
 					// Field errors name the parameters. Classic templates can
 					// fail without them; then offer every changeable parameter.
@@ -312,14 +322,15 @@ export const useWorkspaceActions = () => {
 							? parametersToAsk(parameters, previous, rejected)
 							: parameters.filter((p) => p.mutable && !p.ephemeral);
 					const blocked = blockedParameters(ask, previous);
-					if (blocked.length > 0) throw explainBlocked(blocked);
+					if (blocked.length > 0) throw new Error(prefix + explainBlocked(blocked).message);
 					setParameterRequest({ workspace: ws, versionId: targetVersion, parameters, ask, previous });
-					throw new Error(`The new version did not accept the parameters: ${err.message}`);
+					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
 				}
+				if (prefix && err instanceof Error) throw new Error(prefix + err.message);
 				throw err;
 			}
 		},
-		[client],
+		[client, stopAndWait],
 	);
 
 	const run = useCallback(
@@ -338,22 +349,19 @@ export const useWorkspaceActions = () => {
 						await createWorkspaceBuild(client, ws.id, { transition: "stop" });
 						break;
 					case "restart":
-						if (startVersionId(ws) === ws.template_active_version_id) {
-							// One stop build with a chained start: coderd starts the
-							// workspace right after the stop, with no gap for another
-							// build.
-							await createWorkspaceBuild(client, ws.id, {
-								transition: "stop",
-								on_success: { transition: "start" },
-							});
-						} else {
-							// A chained start can pin an older version only with
-							// template admin rights, so stop, wait, and start.
-							await stopAndWait(ws);
+						// Stop, wait for that build, then start the same version
+						// (pinned, so a promotion meanwhile is not an upgrade). See
+						// update for why this does not use a chained start.
+						await stopAndWait(ws);
+						try {
 							await createWorkspaceBuild(client, ws.id, {
 								transition: "start",
 								template_version_id: startVersionId(ws),
 							});
+						} catch (err) {
+							throw new Error(
+								`The workspace stopped, but it did not start again. ${err instanceof Error ? err.message : ""}`.trim(),
+							);
 						}
 						break;
 					case "retry":

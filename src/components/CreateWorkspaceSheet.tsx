@@ -12,6 +12,7 @@ import {
 	View,
 } from "react-native";
 
+import { getMe } from "@/api/chats";
 import { ApiError } from "@/api/client";
 import type { Preset, Template } from "@/api/typesGenerated";
 import {
@@ -90,7 +91,15 @@ function DetailsStep({
 }) {
 	const client = useClient();
 	const { state } = useSession();
-	const ownerId = state.status === "signedIn" ? state.user?.id : undefined;
+	const sessionUserId = state.status === "signedIn" ? state.user?.id : undefined;
+	// A session restored offline has no user yet. Dynamic parameters need the
+	// owner, so fetch it (React Query retries after the network returns).
+	const me = useQuery({
+		queryKey: ["me"],
+		queryFn: ({ signal }) => getMe(client, signal),
+		enabled: !sessionUserId,
+	});
+	const ownerId = sessionUserId ?? me.data?.id;
 	const queryClient = useQueryClient();
 	// The form and the create request use this one version, even if an admin
 	// promotes another version meanwhile.
@@ -135,11 +144,11 @@ function DetailsStep({
 		queryKey: ["dynamic-parameters", versionId, inputs],
 		queryFn: ({ signal }) =>
 			evaluateDynamicParameters(client, versionId, JSON.parse(inputs) as ParameterValues, ownerId, signal),
-		enabled: dynamic && form.isSuccess,
+		enabled: dynamic && form.isSuccess && !!ownerId,
 		placeholderData: keepPreviousData,
 	});
 
-	const loading = form.isLoading || (dynamic && evaluated.isLoading);
+	const loading = form.isLoading || (dynamic && (!ownerId || evaluated.isLoading));
 	const loadError = form.error ?? (dynamic ? evaluated.error : null);
 	if (loading) return <ActivityIndicator style={styles.spinner} />;
 	if (loadError || !form.data || (dynamic && !evaluated.data)) {
@@ -152,7 +161,14 @@ function DetailsStep({
 	const serverErrors = dynamic ? previewErrors(evaluated.data?.parameters ?? []) : {};
 	// Create waits until the server checked the current values: a dynamic
 	// template can add a required field after a change.
-	const evaluating = dynamic && (inputs !== JSON.stringify(chosen) || evaluated.isFetching);
+	// Placeholder data is the previous inputs' result (also while a query is
+	// paused offline), so it never counts.
+	const evaluating =
+		dynamic &&
+		(inputs !== JSON.stringify(chosen) ||
+			evaluated.isFetching ||
+			evaluated.isPlaceholderData ||
+			!evaluated.isSuccess);
 	const evaluationErrors = dynamic
 		? [
 				...(evaluated.error ? [(evaluated.error as Error).message] : []),
@@ -302,7 +318,7 @@ export function CreateWorkspaceSheet({ visible, onClose }: { visible: boolean; o
 					</Text>
 					<View style={styles.headerSpacer} />
 				</View>
-				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
 					{template ? (
 						<DetailsStep
 							key={template.id}

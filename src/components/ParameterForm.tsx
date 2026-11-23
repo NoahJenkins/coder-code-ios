@@ -90,7 +90,8 @@ function Field({
 				style={[formStyles.input, multiline && styles.multiline, locked && styles.locked]}
 				value={value}
 				onChangeText={onChange}
-				placeholder={param.default_value || undefined}
+				// A masked default is a secret too; never show it as a hint.
+				placeholder={param.mask_input ? undefined : param.default_value || undefined}
 				placeholderTextColor={colors.tertiaryLabel}
 				keyboardType={param.type === "number" ? "numbers-and-punctuation" : "default"}
 				multiline={multiline && !param.mask_input}

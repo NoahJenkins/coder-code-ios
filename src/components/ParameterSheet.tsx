@@ -37,7 +37,7 @@ function Body({
 	};
 
 	return (
-		<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+		<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" keyboardDismissMode="interactive">
 			<Text style={formStyles.hint}>
 				The new template version needs these values. The workspace keeps its other values.
 			</Text>

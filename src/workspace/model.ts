@@ -114,10 +114,23 @@ export const isFailedDelete = (ws: Workspace): boolean =>
 	ws.latest_build.status === "failed" && ws.latest_build.transition === "delete";
 
 /** The latest moment a build or its job changed. */
-const buildProgress = (ws: Workspace): number => {
+/**
+ * A sortable key for an RFC 3339 time with full fraction precision (coderd
+ * sends microseconds; Date keeps only milliseconds).
+ */
+export const timeKey = (t: string | undefined): string => {
+	if (!t) return "";
+	const ms = new Date(t).getTime();
+	if (Number.isNaN(ms)) return "";
+	const fraction = /\.(\d+)/.exec(t)?.[1] ?? "";
+	return `${String(ms).padStart(15, "0")}.${fraction.slice(3).padEnd(6, "0")}`;
+};
+
+/** The latest moment a build or its job changed, as a sortable key. */
+const buildProgress = (ws: Workspace): string => {
 	const b = ws.latest_build;
 	const stamps = [b.updated_at, b.job?.started_at, b.job?.completed_at, b.job?.canceled_at];
-	return Math.max(...stamps.map((t) => (t ? new Date(t).getTime() : 0)));
+	return stamps.map(timeKey).reduce((a, k) => (k > a ? k : a), "");
 };
 
 /**
@@ -309,8 +322,11 @@ export const validateParameter = (
 	const empty = isListParameter(param) ? parseList(value).length === 0 : value === "";
 	if (empty) return param.required ? "Required." : null;
 
-	if (param.options.length > 0 && !isListParameter(param)) {
-		if (!param.options.some((o) => o.value === value)) return "Choose one of the options.";
+	if (param.options.length > 0) {
+		const allowed = new Set(param.options.map((o) => o.value));
+		// coderd checks every selected value of a list against the options.
+		const chosen = isListParameter(param) ? parseList(value) : [value];
+		if (chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
 	}
 	if (param.type === "number") {
 		const n = Number(value);
