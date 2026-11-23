@@ -4,6 +4,8 @@
  * and site/src/modules/apps/apps.ts in coder-code) so both clients agree.
  */
 import type {
+	DynamicParametersResponse,
+	FriendlyDiagnostic,
 	Preset,
 	PreviewParameter,
 	TemplateVersionParameter,
@@ -275,17 +277,72 @@ export const blockedParameters = (
 	return ask.filter((p) => !p.mutable && has.has(p.name));
 };
 
+/** Evaluates a template version's dynamic parameters with these values. */
+export type Evaluate = (versionId: string, inputs: ParameterValues) => Promise<DynamicParametersResponse>;
+
+/** What a build of a dynamic template would do, as coderd resolves it. */
+export type BuildSimulation = {
+	/** The build would be rejected. */
+	failed: boolean;
+	/** Errors that belong to no parameter. */
+	topErrors: string[];
+	/** Errors by parameter name (rule failures and changed immutable values). */
+	errors: Record<string, string>;
+	/** The parameters of the final render. */
+	parameters: PreviewParameter[];
+	/** The values the build would store: the previous values, then the render's. */
+	values: ParameterValues;
+};
+
+const errorText = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): string[] =>
+	(diagnostics ?? []).filter((d) => d.severity === "error").map((d) => d.detail || d.summary);
+
+export const toValueMap = (params: readonly { name: string; value: string }[]): ParameterValues =>
+	Object.fromEntries(params.map((p) => [p.name, p.value]));
+
 /**
- * The values a build would use without changes: the previous build's, except
- * ephemeral parameters, which coderd resets to their default on every build.
- * A dynamic template is evaluated with these.
+ * Resolves a build of a dynamic template the way coderd does
+ * (dynamicparameters.ResolveParameters):
+ *
+ * 1. Render with the previous build's values. Top-level errors fail the build.
+ * 2. Start from the previous values plus the build's values, and drop the
+ *    previous value of every parameter that render 1 marks ephemeral.
+ * 3. Render with those values. Any error fails the build.
+ * 4. An immutable parameter must keep its previous value.
+ *
+ * A stop build resolves its own (current) version the same way, so a start
+ * after a stop must use the stop's result as its previous values.
  */
-export const buildInputs = (
-	params: readonly TemplateVersionParameter[],
-	previous: readonly WorkspaceBuildParameter[],
-): ParameterValues => {
-	const ephemeral = new Set(params.filter((p) => p.ephemeral).map((p) => p.name));
-	return Object.fromEntries(previous.filter((p) => !ephemeral.has(p.name)).map((p) => [p.name, p.value]));
+export const simulateBuild = async (
+	evaluate: Evaluate,
+	versionId: string,
+	previous: ParameterValues,
+	buildValues: ParameterValues,
+): Promise<BuildSimulation> => {
+	const first = await evaluate(versionId, previous);
+	const firstErrors = errorText(first.diagnostics);
+	if (firstErrors.length > 0) {
+		return { failed: true, topErrors: firstErrors, errors: {}, parameters: [...(first.parameters ?? [])], values: previous };
+	}
+	const inputs: ParameterValues = { ...previous, ...buildValues };
+	for (const p of first.parameters ?? []) {
+		if (p.ephemeral && !(p.name in buildValues)) delete inputs[p.name];
+	}
+	const final = await evaluate(versionId, inputs);
+	const parameters = [...(final.parameters ?? [])];
+	const errors: Record<string, string> = {};
+	const values: ParameterValues = { ...inputs };
+	for (const p of parameters) {
+		const value = p.value.valid ? p.value.value : "";
+		values[p.name] = value;
+		const [error] = errorText(p.diagnostics);
+		if (error) errors[p.name] = error;
+		else if (!p.mutable && p.name in previous && value !== previous[p.name]) {
+			errors[p.name] = "It cannot change after the workspace was created.";
+		}
+	}
+	const topErrors = errorText(final.diagnostics);
+	return { failed: topErrors.length > 0 || Object.keys(errors).length > 0, topErrors, errors, parameters, values };
 };
 
 /** Parameter names that the preset sets. The form locks these. */
@@ -325,7 +382,7 @@ export const dropRetiredOptions = (
 ): ParameterValues => {
 	const next = { ...values };
 	for (const p of params) {
-		if (!p.mutable || !isListParameter(p) || p.options.length === 0) continue;
+		if (!p.mutable || !isMultiSelect(p) || p.options.length === 0) continue;
 		const allowed = new Set(p.options.map((o) => o.value));
 		const current = parseList(next[p.name] ?? "");
 		const kept = current.filter((v) => allowed.has(v));
@@ -337,6 +394,14 @@ export const dropRetiredOptions = (
 /** True for list(string) parameters, whose value is a JSON array. */
 export const isListParameter = (param: TemplateVersionParameter): boolean =>
 	param.type === "list(string)";
+
+/**
+ * True when each list item is one option (form type "multi-select"). Other
+ * list(string) parameters with options (for example radio) pick one option
+ * whose value is a whole JSON list, as coderd checks them.
+ */
+export const isMultiSelect = (param: TemplateVersionParameter): boolean =>
+	isListParameter(param) && param.form_type === "multi-select";
 
 export const parseList = (value: string): string[] => {
 	try {
@@ -358,8 +423,9 @@ export const validateParameter = (
 
 	if (param.options.length > 0) {
 		const allowed = new Set(param.options.map((o) => o.value));
-		// coderd checks every selected value of a list against the options.
-		const chosen = isListParameter(param) ? parseList(value) : [value];
+		// coderd checks every selected value of a multi-select against the
+		// options, and any other value as a whole.
+		const chosen = isMultiSelect(param) ? parseList(value) : [value];
 		if (chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
 	}
 	if (param.type === "number") {
@@ -380,14 +446,54 @@ export const validateParameter = (
 	if (param.type === "bool" && value !== "true" && value !== "false") {
 		return "Choose true or false.";
 	}
-	if (param.type === "string" && param.validation_regex) {
+	if (param.type === "string" && param.validation_regex && value.length <= MAX_LOCAL_REGEX_INPUT) {
 		const re = goRegExp(param.validation_regex);
-		// null: a pattern JavaScript cannot compile; the server still checks it.
+		// null: a pattern the app does not check; the server still checks it.
 		if (re && !re.test(value)) {
 			return param.validation_error || "The value has the wrong format.";
 		}
 	}
 	return null;
+};
+
+/** Longer values are left to the server, so a slow pattern cannot stall the app. */
+const MAX_LOCAL_REGEX_INPUT = 256;
+
+/**
+ * True when a quantified group contains another quantifier or an
+ * alternation, such as (a+)+ or (a|a)*. JavaScript backtracks, unlike RE2,
+ * so such a pattern can take exponential time.
+ */
+const nestedRepetition = (source: string): boolean => {
+	const stack: { inner: boolean }[] = [];
+	for (let i = 0; i < source.length; i++) {
+		const c = source[i];
+		if (c === "\\") {
+			i++;
+			continue;
+		}
+		if (c === "[") {
+			while (i < source.length && source[i] !== "]") i += source[i] === "\\" ? 2 : 1;
+			const next = source[i + 1];
+			if (stack.length > 0 && next !== undefined && "*+?{".includes(next)) stack[stack.length - 1].inner = true;
+			continue;
+		}
+		if (c === "(") {
+			stack.push({ inner: false });
+			if (source.startsWith("?:", i + 1)) i += 2;
+		}
+		else if (c === "|" && stack.length > 0) stack[stack.length - 1].inner = true;
+		else if (c === ")") {
+			const group = stack.pop();
+			const next = source[i + 1];
+			const quantified = next !== undefined && "*+{".includes(next);
+			if (group?.inner && quantified) return true;
+			if (stack.length > 0 && (group?.inner || (next !== undefined && "*+?{".includes(next)))) {
+				stack[stack.length - 1].inner = true;
+			}
+		} else if ("*+?{".includes(c) && stack.length > 0) stack[stack.length - 1].inner = true;
+	}
+	return false;
 };
 
 /**
@@ -476,9 +582,12 @@ const translateRE2 = (source: string, flags: string): string | null => {
  * way; the server still checks the value.
  */
 export const goRegExp = (pattern: string): RegExp | null => {
-	const inline = /^\(\?([ims]+)\)/.exec(pattern);
+	// Not "m": RE2 ends a line only at \n, JavaScript also at \r and others.
+	const inline = /^\(\?([is]+)\)/.exec(pattern);
 	const flags = inline ? [...new Set(inline[1])].join("") : "";
-	const source = translateRE2(inline ? pattern.slice(inline[0].length) : pattern, flags);
+	const body = inline ? pattern.slice(inline[0].length) : pattern;
+	if (nestedRepetition(body)) return null;
+	const source = translateRE2(body, flags);
 	if (source === null) return null;
 	try {
 		return new RegExp(source, `${flags}u`);

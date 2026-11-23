@@ -1,7 +1,7 @@
 import { StyleSheet, Switch, Text, TextInput, View } from "react-native";
 
 import { colors, space } from "@/theme";
-import { type FormParameter, isListParameter, type ParameterValues, parseList } from "@/workspace/model";
+import { type FormParameter, isListParameter, isMultiSelect, type ParameterValues, parseList } from "@/workspace/model";
 
 import { Choice, formStyles } from "./Choice";
 
@@ -38,7 +38,10 @@ function Field({
 			</View>
 		);
 	} else if (param.options.length > 0) {
-		const selected = isList ? parseList(value) : [value];
+		// A multi-select picks several options; any other field picks one
+		// option, whose value can be a whole list.
+		const multiple = isMultiSelect(param);
+		const selected = multiple ? parseList(value) : [value];
 		control = (
 			<View style={styles.choices}>
 				{param.options.map((o) => {
@@ -49,10 +52,10 @@ function Field({
 							label={o.name || o.value}
 							detail={o.description || undefined}
 							selected={on}
-							multiple={isList}
+							multiple={multiple}
 							disabled={locked}
 							onPress={() => {
-								if (!isList) return onChange(o.value);
+								if (!multiple) return onChange(o.value);
 								const next = on ? selected.filter((v) => v !== o.value) : [...selected, o.value];
 								onChange(JSON.stringify(next));
 							}}

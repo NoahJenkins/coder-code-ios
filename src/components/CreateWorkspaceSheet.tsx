@@ -28,6 +28,7 @@ import { useDebounced } from "@/lib/useDebounced";
 import { colors, space } from "@/theme";
 import {
 	defaultWorkspaceName,
+	type FormParameter,
 	initialParameterValues,
 	type ParameterValues,
 	presetParameterNames,
@@ -264,7 +265,16 @@ function DetailsStep({
 					<ParameterForm
 						parameters={parameters}
 						values={values}
-						errors={{ ...shownServerErrors, ...errors }}
+						// A field that masks its input never shows error text,
+						// which can quote the value.
+						errors={Object.fromEntries(
+							Object.entries({ ...shownServerErrors, ...errors }).map(([n, e]) => [
+								n,
+								(parameters.find((p) => p.name === n) as FormParameter | undefined)?.mask_input
+									? "The value is not valid."
+									: e,
+							]),
+						)}
 						locked={locked}
 						onChange={(n, v) => {
 							setEdited((prev) => ({ ...prev, [n]: v }));

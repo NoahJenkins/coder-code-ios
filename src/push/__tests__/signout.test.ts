@@ -213,19 +213,36 @@ describe("sign-out and push registration", () => {
 	it("shares one sign-out wait between two cancel calls", async () => {
 		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
 		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
-		void push.registerForPush(fakeClient(async () => ({ id: "never" }), "https://stuck.example.com"));
-		await new Promise((r) => setTimeout(r, 0));
+		// Fake timers decide the 3 s wait; promise callbacks still run.
+		jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] });
+		const flush = () => new Promise((r) => setImmediate(r));
+		try {
+			void push.registerForPush(fakeClient(async () => ({ id: "never" }), "https://stuck.example.com"));
+			await flush();
 
-		const started = Date.now();
-		// The sidebar awaits its cancel, then the session's sign-out cancels
-		// again. The second call reuses the first wait (already over), so the
-		// total is one 3 s wait, not two in a row.
-		await push.cancelPushRegistration();
-		const afterFirst = Date.now();
-		await push.cancelPushRegistration();
-		expect(Date.now() - afterFirst).toBeLessThan(500);
-		expect(Date.now() - started).toBeLessThan(4_500);
-	}, 10_000);
+			// The sidebar awaits its cancel, then the session's sign-out
+			// cancels again.
+			let firstDone = false;
+			const first = push.cancelPushRegistration().then(() => {
+				firstDone = true;
+			});
+			await flush();
+			expect(firstDone).toBe(false);
+			jest.advanceTimersByTime(3_000);
+			await first;
+
+			// The second call reuses the wait, which is over: no new timer.
+			let secondDone = false;
+			const second = push.cancelPushRegistration().then(() => {
+				secondDone = true;
+			});
+			await flush();
+			expect(secondDone).toBe(true);
+			await second;
+		} finally {
+			jest.useRealTimers();
+		}
+	});
 
 	it("reads the deployment ID again for each session", async () => {
 		const first = fakeClient(async () => ({ id: "row-1" }), "https://reused.example.com", "deployment-old");

@@ -7,13 +7,13 @@ import { evaluateDynamicParameters } from "@/api/workspaces";
 import { useClient } from "@/auth/session";
 import { useDebounced } from "@/lib/useDebounced";
 import {
-	buildInputs,
 	dropRetiredOptions,
 	initialParameterValues,
 	type ParameterValues,
-	previewErrors,
 	previewToParameter,
+	simulateBuild,
 	toBuildParameters,
+	toValueMap,
 	validateParameters,
 } from "@/workspace/model";
 import type { ParameterRequest } from "@/workspace/useWorkspaces";
@@ -58,15 +58,17 @@ function ClassicBody({ request, busy, error, onSubmit }: BodyProps) {
 		}
 		return start;
 	});
-	const [errors, setErrors] = useState<Record<string, string>>({});
+	// Errors show after the first tap on Update and then follow the values.
+	const [attempted, setAttempted] = useState(false);
+	const errors = attempted ? validateParameters(request.ask, values, request.previous) : {};
 	// Immutable fields that already have a value cannot change.
 	const [locked] = useState(
 		() => new Set(request.ask.filter((p) => !p.mutable && request.previous.some((v) => v.name === p.name)).map((p) => p.name)),
 	);
 
 	const submit = () => {
+		setAttempted(true);
 		const next = validateParameters(request.ask, values, request.previous);
-		setErrors(next);
 		if (Object.keys(next).length === 0) onSubmit(toBuildParameters(request.ask, values));
 	};
 
@@ -91,62 +93,74 @@ function ClassicBody({ request, busy, error, onSubmit }: BodyProps) {
 
 /**
  * A dynamic template: rules, options, and even which parameters exist can
- * depend on other values and on the owner. Like the create form, this one
- * sends the current values (the workspace's, then the user's edits) to the
- * server and shows the fields, masking, and errors it returns.
+ * depend on other values and on the owner. The form resolves the build the
+ * way coderd will (the stored values with ephemeral ones reset, then the
+ * user's edits) on the server, and shows the fields, masking, and errors it
+ * returns. It submits only the edits, so the build resolves the same values.
  */
 function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const client = useClient();
 	const { workspace, versionId } = request;
-	const hasPrevious = new Set(request.previous.map((p) => p.name));
+	// The values the start builds on (after the stop, if there is one).
+	const baseline = toValueMap(request.previous);
 	const asked = new Set(request.ask.map((p) => p.name));
 	const [edited, setEdited] = useState<ParameterValues>(() => ({ ...request.draft }));
+	// Edits dropped because their field became fixed or went away.
+	const [dropped, setDropped] = useState<string[]>([]);
 	const [attempted, setAttempted] = useState(false);
 
-	// The values the build would use: the stored ones (ephemeral parameters
-	// reset to their default, as coderd does), then the user's edits. The
-	// server evaluates these, and the form shows and submits the same.
-	const stored = buildInputs(request.parameters, request.previous);
-	const chosen: ParameterValues = { ...stored, ...edited };
-	const inputs = useDebounced(JSON.stringify(chosen), 300);
+	const inputs = useDebounced(JSON.stringify(edited), 300);
 	const evaluated = useQuery({
-		queryKey: ["dynamic-parameters", versionId, workspace.owner_id, inputs],
+		queryKey: ["dynamic-build", versionId, workspace.owner_id, JSON.stringify(baseline), inputs],
 		queryFn: ({ signal }) =>
-			evaluateDynamicParameters(client, versionId, JSON.parse(inputs) as ParameterValues, workspace.owner_id, signal),
+			simulateBuild(
+				(version, values) => evaluateDynamicParameters(client, version, values, workspace.owner_id, signal),
+				versionId,
+				baseline,
+				JSON.parse(inputs) as ParameterValues,
+			),
 		placeholderData: keepPreviousData,
 	});
+	const sim = evaluated.data;
+	// Only a result for the current edits counts. Placeholder data is the
+	// previous edits' result: it keeps the layout but shows no errors.
+	const current =
+		evaluated.isSuccess && !evaluated.isPlaceholderData && !evaluated.isFetching && inputs === JSON.stringify(edited);
 
-	const parameters = (evaluated.data?.parameters ?? []).map(previewToParameter);
-	const masked = new Set(parameters.filter((p) => p.mask_input).map((p) => p.name));
-	// A diagnostic can quote the rejected value; never show it for a secret.
-	const serverErrors = Object.fromEntries(
-		Object.entries(previewErrors(evaluated.data?.parameters ?? [])).map(([n, e]) => [
-			n,
-			masked.has(n) ? "The value is not valid." : e,
-		]),
-	);
-	// Show what the user can change (ephemeral ones too, which start from
-	// their defaults), plus the fixed values the update is about or that the
-	// server rejects; those show locked.
+	const parameters = (sim?.parameters ?? []).map(previewToParameter);
+	const byName = new Map(parameters.map((p) => [p.name, p]));
+	// Show what the user can change (ephemeral ones too), plus the fixed
+	// values the update is about or that fail; those show locked.
 	const shown = parameters.filter(
-		(p) => p.mutable || !hasPrevious.has(p.name) || asked.has(p.name) || p.name in serverErrors,
+		(p) => p.mutable || !(p.name in baseline) || asked.has(p.name) || (current && p.name in (sim?.errors ?? {})),
 	);
-	const locked = new Set(shown.filter((p) => !p.mutable && hasPrevious.has(p.name)).map((p) => p.name));
+	const isLocked = (name: string) => {
+		const p = byName.get(name);
+		return !!p && !p.mutable && name in baseline;
+	};
+	const locked = new Set(shown.filter((p) => isLocked(p.name)).map((p) => p.name));
 	const editable = shown.filter((p) => !locked.has(p.name));
-	const base = initialParameterValues(parameters, {
-		previous: Object.entries(stored).map(([name, value]) => ({ name, value })),
-	});
-	const values: ParameterValues = { ...base, ...edited };
+	const values: ParameterValues = { ...(sim?.values ?? baseline), ...edited };
 
-	// A list value whose option the new version no longer offers cannot be
-	// removed in the form. Drop it as an edit (during render, the React
-	// pattern for state that follows other data), so the server checks the
-	// cleaned value too. Only a current evaluation counts: options can
-	// depend on other values. Dropping is idempotent, so this settles.
-	if (evaluated.isSuccess && !evaluated.isPlaceholderData && !evaluated.isFetching) {
-		const cleaned = dropRetiredOptions(parameters, values);
-		const changes = Object.entries(cleaned).filter(([n, v]) => values[n] !== v);
-		if (changes.length > 0) setEdited((prev) => ({ ...prev, ...Object.fromEntries(changes) }));
+	// Render-time updates (the React pattern for state that follows other
+	// data), only from a current result. Both settle: they remove or clean
+	// edits, and the next result agrees.
+	if (current && sim) {
+		// An edit to a field that is now fixed or gone would not reach the
+		// build. Drop it, so the server checks what the build will use, and
+		// tell the user.
+		const lost = Object.keys(edited).filter((n) => !byName.has(n) || isLocked(n));
+		if (lost.length > 0) {
+			setEdited((prev) => Object.fromEntries(Object.entries(prev).filter(([n]) => !lost.includes(n))));
+			const changed = lost.filter((n) => edited[n] !== baseline[n]);
+			if (changed.length > 0) setDropped((prev) => [...new Set([...prev, ...changed])]);
+		} else {
+			// A list value whose option the new version no longer offers
+			// cannot be removed in the form. Drop it as an edit.
+			const cleaned = dropRetiredOptions(editable, values);
+			const changes = Object.entries(cleaned).filter(([n, v]) => values[n] !== v);
+			if (changes.length > 0) setEdited((prev) => ({ ...prev, ...Object.fromEntries(changes) }));
+		}
 	}
 
 	if (evaluated.isLoading) return <ActivityIndicator style={styles.spinner} />;
@@ -155,7 +169,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 			<Text style={styles.link}>Try again</Text>
 		</Pressable>
 	);
-	if (!evaluated.data) {
+	if (!sim) {
 		return (
 			<View style={[styles.content, styles.retryBox]}>
 				<Text style={styles.error}>
@@ -166,29 +180,29 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 		);
 	}
 
-	// Update waits until the server checked the current values. Placeholder
-	// data is the previous inputs' result, so it never counts.
-	const evaluating =
-		!evaluated.isError &&
-		(inputs !== JSON.stringify(chosen) || evaluated.isFetching || evaluated.isPlaceholderData || !evaluated.isSuccess);
-	const evaluationErrors = [
+	const evaluating = !evaluated.isError && !current;
+	const topErrors = [
 		...(evaluated.error ? [(evaluated.error as Error).message] : []),
-		...(evaluated.data.diagnostics ?? []).filter((d) => d.severity === "error").map((d) => d.detail || d.summary),
+		...(current ? sim.topErrors : []),
 	];
-	// The form opened because something needs a fix, so the server's field
-	// errors show at once; they always come from the current evaluation.
-	// Local checks show after the first tap on Update and follow the values.
-	const fieldErrors = Object.fromEntries(Object.entries(serverErrors).filter(([n]) => shown.some((p) => p.name === n)));
-	const localErrors = attempted ? validateParameters(editable, values, request.previous) : {};
-	const allErrors = { ...fieldErrors, ...localErrors };
-	const blocked = evaluating || evaluated.isError;
+	const names = (list: readonly string[]) => list.map((n) => byName.get(n)?.display_name || n).join(", ");
+	// Server errors for shown fields, from the current result only; local
+	// checks after the first tap on Update. A field that masks its input
+	// never shows the error text, which can quote the value.
+	const merged: Record<string, string> = {
+		...(current ? Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n))) : {}),
+		...(attempted ? validateParameters(editable, values, request.previous) : {}),
+	};
+	const fieldErrors = Object.fromEntries(
+		Object.entries(merged).map(([n, e]) => [n, byName.get(n)?.mask_input ? "The value is not valid." : e]),
+	);
 
 	const submit = () => {
-		if (blocked) return;
+		if (!current) return;
 		setAttempted(true);
-		const errors = { ...fieldErrors, ...validateParameters(editable, values, request.previous) };
-		if (evaluationErrors.length > 0 || Object.keys(errors).length > 0) return;
-		onSubmit(toBuildParameters(editable, values));
+		const local = validateParameters(editable, values, request.previous);
+		if (sim.failed || Object.keys(local).length > 0) return;
+		onSubmit(Object.entries(edited).map(([name, value]) => ({ name, value })));
 	};
 
 	return (
@@ -197,17 +211,22 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 				Check these values for the new template version. Rules can depend on other values. The workspace keeps
 				values that are not shown.
 			</Text>
+			{dropped.length > 0 ? (
+				<Text style={styles.error}>
+					Your change to {names(dropped)} was removed: it cannot change now. The workspace keeps its value.
+				</Text>
+			) : null}
 			<ParameterForm
 				parameters={shown}
 				values={values}
-				errors={allErrors}
+				errors={fieldErrors}
 				locked={locked}
 				lockedHint={LOCKED_HINT}
 				onChange={(n, v) => setEdited((prev) => ({ ...prev, [n]: v }))}
 			/>
-			{evaluationErrors.length > 0 ? <Text style={styles.error}>{evaluationErrors.join(" ")}</Text> : null}
-			{evaluated.isError ? retry : null}
-			{attempted && Object.keys(allErrors).length > 0 ? (
+			{topErrors.length > 0 ? <Text style={styles.error}>{topErrors.join(" ")}</Text> : null}
+			{evaluated.isError || topErrors.length > 0 ? retry : null}
+			{attempted && Object.keys(fieldErrors).length > 0 ? (
 				<Text style={styles.error}>Fix the marked fields.</Text>
 			) : null}
 			{error ? <Text style={styles.error}>{error}</Text> : null}

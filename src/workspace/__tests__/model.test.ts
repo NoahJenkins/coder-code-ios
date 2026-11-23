@@ -326,6 +326,7 @@ describe("third review fixes", () => {
 		const ides = param({
 			name: "ides",
 			type: "list(string)",
+			form_type: "multi-select",
 			options: [{ value: "GO" } as never, { value: "PY" } as never],
 		});
 		expect(check(ides, JSON.stringify(["GO"]))).toBeNull();
@@ -344,8 +345,8 @@ describe("third review fixes", () => {
 describe("retired list options", () => {
 	const { dropRetiredOptions } = jest.requireActual<typeof import("../model")>("../model");
 	it("drops retired values from editable list fields only", () => {
-		const ides = param({ name: "ides", type: "list(string)", mutable: true, options: [{ value: "GO" } as never] });
-		const fixed = param({ name: "fixed", type: "list(string)", mutable: false, options: [{ value: "GO" } as never] });
+		const ides = param({ name: "ides", type: "list(string)", form_type: "multi-select", mutable: true, options: [{ value: "GO" } as never] });
+		const fixed = param({ name: "fixed", type: "list(string)", form_type: "multi-select", mutable: false, options: [{ value: "GO" } as never] });
 		const values = { ides: JSON.stringify(["GO", "RUBY"]), fixed: JSON.stringify(["RUBY"]) };
 		expect(dropRetiredOptions([ides, fixed], values)).toEqual({
 			ides: JSON.stringify(["GO"]),
@@ -404,15 +405,97 @@ describe("RE2-only patterns", () => {
 	});
 });
 
-describe("buildInputs", () => {
-	const { buildInputs } = jest.requireActual<typeof import("../model")>("../model");
-	it("keeps stored values but resets ephemeral ones to their default", () => {
-		const params = [param({ name: "cpu" }), param({ name: "reset", ephemeral: true })];
-		const previous = [
-			{ name: "cpu", value: "4" },
-			{ name: "reset", value: "true" },
-			{ name: "removed", value: "x" },
+describe("simulateBuild", () => {
+	const { simulateBuild } = jest.requireActual<typeof import("../model")>("../model");
+	type P = { name: string; value?: string; ephemeral?: boolean; mutable?: boolean; error?: string };
+	const preview = (p: P) =>
+		({
+			name: p.name,
+			value: { value: p.value ?? "", valid: p.value !== undefined },
+			ephemeral: p.ephemeral ?? false,
+			mutable: p.mutable ?? true,
+			diagnostics: p.error ? [{ severity: "error", summary: p.error, detail: "" }] : [],
+		}) as never;
+	// mode is ephemeral (default "normal"); size must be "big" when mode is "burst".
+	const evaluate = jest.fn(async (_v: string, inputs: Record<string, string>) => {
+		const mode = inputs.mode ?? "normal";
+		return {
+			id: 0,
+			diagnostics: [],
+			parameters: [
+				preview({ name: "mode", value: mode, ephemeral: true }),
+				preview({
+					name: "size",
+					value: inputs.size,
+					error: mode === "burst" && inputs.size !== "big" ? "size must be big" : undefined,
+				}),
+				preview({ name: "region", value: inputs.region ?? "us", mutable: false }),
+			],
+		} as never;
+	});
+
+	it("resets ephemeral values from the previous build, as coderd does", async () => {
+		const sim = await simulateBuild(evaluate, "v2", { mode: "burst", size: "small", region: "us" }, {});
+		expect(sim.failed).toBe(false);
+		expect(sim.values.mode).toBe("normal");
+	});
+
+	it("uses build values over previous ones", async () => {
+		const sim = await simulateBuild(evaluate, "v2", { size: "small", region: "us" }, { mode: "burst" });
+		expect(sim.failed).toBe(true);
+		expect(sim.errors.size).toBe("size must be big");
+	});
+
+	it("reports a changed immutable value", async () => {
+		const sim = await simulateBuild(evaluate, "v2", { size: "small", region: "us" }, { region: "eu" });
+		expect(sim.errors.region).toMatch(/cannot change/);
+	});
+
+	it("fails on top-level errors of the first render", async () => {
+		const failing = jest.fn(async () => ({
+			id: 0,
+			diagnostics: [{ severity: "error", summary: "owner not found", detail: "" }],
+			parameters: null,
+		})) as never;
+		const sim = await simulateBuild(failing, "v2", {}, {});
+		expect(sim.failed).toBe(true);
+		expect(sim.topErrors).toEqual(["owner not found"]);
+		expect(sim.parameters).toEqual([]);
+	});
+});
+
+describe("RE2 patterns the app leaves to the server", () => {
+	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
+	it("skips multi-line anchors and nested repetition", () => {
+		for (const pattern of ["(?m)^[a-z]+$", "^(a+)+$", "^(a|a)*$", "^(?:[a-z]+)*$", "^((ab)*c)+$"]) {
+			expect(goRegExp(pattern)).toBeNull();
+		}
+		expect(goRegExp("^(?:ab)+$")?.test("abab")).toBe(true);
+		expect(goRegExp("^(a+)?b$")?.test("aab")).toBe(true);
+	});
+
+	it("skips very long values", () => {
+		expect(check(param({ validation_regex: "^a+$" }), "b".repeat(300))).toBeNull();
+		expect(check(param({ validation_regex: "^a+$" }), "b")).not.toBeNull();
+	});
+});
+
+describe("list(string) options", () => {
+	const { validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
+	const options = [
+		{ name: "Base", value: '["base"]', description: "", icon: "" },
+		{ name: "Full", value: '["base","extra"]', description: "", icon: "" },
+	];
+	it("checks a radio value as a whole", () => {
+		expect(check(param({ type: "list(string)", form_type: "radio", options }), '["base"]')).toBeNull();
+		expect(check(param({ type: "list(string)", form_type: "radio", options }), '["other"]')).not.toBeNull();
+	});
+	it("checks each multi-select item", () => {
+		const items = [
+			{ name: "A", value: "a", description: "", icon: "" },
+			{ name: "B", value: "b", description: "", icon: "" },
 		];
-		expect(buildInputs(params, previous)).toEqual({ cpu: "4", removed: "x" });
+		expect(check(param({ type: "list(string)", form_type: "multi-select", options: items }), '["a","b"]')).toBeNull();
+		expect(check(param({ type: "list(string)", form_type: "multi-select", options: items }), '["c"]')).not.toBeNull();
 	});
 });
