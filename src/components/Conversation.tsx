@@ -90,9 +90,14 @@ export function Conversation({ chatId }: { chatId: string }) {
 		[timeline.messages, timeline.live, timeline.queued],
 	);
 	const busy = isBusy(status);
-	const settings = useChatSettings(chat);
-	const withSettings = (text: string) =>
-		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
+	const settings = useChatSettings(chat, busy);
+	const withSettings = async (text: string) => {
+		if (settings.kind !== "builtIn") return send(text);
+		const chosen = settings.messageSettings();
+		const res = await send(text, chosen);
+		settings.sent(chosen);
+		return res;
+	};
 
 	return (
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>

@@ -17,7 +17,7 @@ import { createChat, getChatHarnesses, getChatModels } from "@/api/chats";
 import type { ChatHarnessOption, Workspace } from "@/api/typesGenerated";
 import { listWorkspaces } from "@/api/workspaces";
 import { useClient, useSession } from "@/auth/session";
-import { effortLabel, modelChoices, offeredHarnessConfig, pickEffort, pickModel } from "@/chat/settings";
+import { effortLabel, modelChoices, offeredHarnessConfig, pickEffort } from "@/chat/settings";
 import { chatsQueryKey } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
@@ -78,7 +78,9 @@ export function NewChatSheet({
 	const models = modelChoices(catalog.data);
 	// Until the user picks a model, coderd chooses it (the user's personal
 	// default, else the organization's), so the sheet shows "Default".
-	const model = modelId ? pickModel(models, catalog.data, modelId) : undefined;
+	// A picked model that is no longer offered falls back to "Default", not
+	// to another model.
+	const model = modelId ? models.find((m) => m.id === modelId) : undefined;
 	const effort = model ? pickEffort(effortChoice, model.efforts, model.defaultEffort) : undefined;
 	const chooseModel = (id: string | undefined) => {
 		setModelId(id);

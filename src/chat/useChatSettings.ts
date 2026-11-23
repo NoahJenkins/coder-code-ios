@@ -23,17 +23,26 @@ export type ChatSettings =
 			effort: string | undefined;
 			/** Plan mode for the next message, as the switch shows it. */
 			planMode: boolean;
+			/**
+			 * Plan mode cannot change while a turn runs: coderd keeps one
+			 * plan mode per chat, so messages sent during a turn would
+			 * share whichever mode came last.
+			 */
+			planModeLocked: boolean;
 			loading: boolean;
 			error: string | null;
 			setModel: (id: string) => void;
 			setEffort: (effort: string) => void;
 			setPlanMode: (on: boolean) => void;
 			/**
-			 * What the next message sends. Model, effort, and plan mode all go
-			 * with the message, so the prompt runs with exactly what the
-			 * controls show when the user sends it.
+			 * What the next message sends. Model, effort, and plan mode go
+			 * with the message, so a new turn runs with what the controls
+			 * show. Plan mode is sent only when the user changed it here and
+			 * no turn runs.
 			 */
 			messageSettings: () => MessageSettings;
+			/** Records a plan mode that a sent message set. */
+			sent: (settings: MessageSettings) => void;
 	  }
 	| {
 			kind: "harness";
@@ -51,7 +60,7 @@ export type ChatSettings =
  * the config options of a harness chat, and how to change them after the
  * chat started.
  */
-export function useChatSettings(chat: Chat | undefined): ChatSettings {
+export function useChatSettings(chat: Chat | undefined, busy = false): ChatSettings {
 	const client = useClient();
 	const queryClient = useQueryClient();
 	const harness = chat?.harness;
@@ -112,22 +121,26 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 		models,
 		model,
 		effort,
-		planMode: chosenPlan ?? planModeOn(chat),
+		// While a turn runs, the switch shows the chat's own mode.
+		planMode: busy ? planModeOn(chat) : (chosenPlan ?? planModeOn(chat)),
+		planModeLocked: busy,
 		loading: catalog.isLoading,
 		error: catalog.error ? (catalog.error as Error).message : null,
 		setModel: setChosenModel,
 		setEffort: setChosenEffort,
 		setPlanMode: setChosenPlan,
-		messageSettings: () => {
-			const plan = chosenPlan ?? planModeOn(chat);
-			return {
-				model_config_id: model?.id,
-				reasoning_effort: effort,
-				// coderd sets the chat's plan mode with the message: "plan" on,
-				// "" off (codersdk.CreateChatMessageRequest). The generated type
-				// lists only "plan".
-				plan_mode: (plan ? "plan" : "") as ChatPlanMode,
-			};
+		messageSettings: () => ({
+			model_config_id: model?.id,
+			reasoning_effort: effort,
+			// coderd sets the chat's plan mode with the message: "plan" on, ""
+			// off (codersdk.CreateChatMessageRequest; the generated type lists
+			// only "plan"). Omitted: no change.
+			plan_mode: !busy && chosenPlan !== undefined ? ((chosenPlan ? "plan" : "") as ChatPlanMode) : undefined,
+		}),
+		sent: (settings) => {
+			if (settings.plan_mode === undefined) return;
+			const plan = settings.plan_mode === "plan" ? "plan" : undefined;
+			queryClient.setQueryData<Chat>(["chat", chat.id], (prev) => (prev ? { ...prev, plan_mode: plan } : prev));
 		},
 	};
 }

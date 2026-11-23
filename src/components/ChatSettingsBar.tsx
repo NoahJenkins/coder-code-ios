@@ -75,25 +75,25 @@ function OptionPill({
 function TogglePill({
 	label,
 	on,
-	busy,
+	disabled,
 	onChange,
 }: {
 	label: string;
 	on: boolean;
-	busy?: boolean;
+	disabled?: boolean;
 	onChange: (on: boolean) => void;
 }) {
 	return (
 		<Pressable
 			onPress={() => onChange(!on)}
-			disabled={busy}
-			style={({ pressed }) => [styles.pill, on && styles.pillOn, pressed && styles.pressed]}
+			disabled={disabled}
+			style={({ pressed }) => [styles.pill, on && styles.pillOn, (pressed || disabled) && styles.pressed]}
 			accessibilityRole="switch"
-			accessibilityState={{ checked: on, busy }}
+			accessibilityState={{ checked: on, disabled }}
 			accessibilityLabel={label}
+			accessibilityHint={disabled ? "Changes when the agent is idle" : undefined}
 		>
 			<Text style={[styles.pillValue, on && styles.pillValueOn]}>{label}</Text>
-			{busy ? <ActivityIndicator size="small" color={on ? "white" : undefined} /> : null}
 		</Pressable>
 	);
 }
@@ -157,7 +157,12 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 					onSelect={settings.setEffort}
 				/>
 			) : null}
-			<TogglePill label="Plan mode" on={settings.planMode} onChange={settings.setPlanMode} />
+			<TogglePill
+				label="Plan mode"
+				on={settings.planMode}
+				disabled={settings.planModeLocked}
+				onChange={settings.setPlanMode}
+			/>
 		</>,
 	);
 }
