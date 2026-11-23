@@ -138,14 +138,30 @@ const serialPost = <T,>(key: string, request: () => Promise<T>): Promise<T> => {
 };
 
 /**
- * Sends a device DELETE in the deployment's order. When the deployment ID
- * cannot be read (usually offline, when the DELETE also fails), the URL
- * orders it instead.
+ * Sends a device DELETE in the deployment's order. Without the deployment
+ * ID it sends nothing and returns false: an unordered DELETE could remove the
+ * next session's registration of the same row. The caller keeps it pending.
  */
-const serialDelete = async (client: CoderClient, deviceId: string): Promise<void> => {
-	const key = (await deploymentKey(client)) ?? `url:${client.baseURL}`;
+const serialDelete = async (client: CoderClient, deviceId: string): Promise<boolean> => {
+	const key = await deploymentKey(client);
+	if (!key) return false;
 	await serialPost(key, () => client.request<void>("DELETE", `/api/v2/users/me/push-devices/${deviceId}`));
+	return true;
 };
+
+/** Clears the saved device ID only if it is still this one (not a newer session's). */
+const clearDeviceId = async (id: string) => {
+	if ((await SecureStore.getItemAsync(DEVICE_KEY).catch(() => null)) === id) {
+		await SecureStore.deleteItemAsync(DEVICE_KEY).catch(() => undefined);
+	}
+};
+
+/**
+ * How long sign-out waits for its DELETE. It can queue behind a stalled
+ * registration POST; after this the delete stays pending for a later
+ * sign-in to that deployment.
+ */
+const DELETE_WAIT_MS = 3_000;
 
 /**
  * How long sign-out waits for a running registration. The APNs token request
@@ -274,13 +290,23 @@ const registerOnce = async (
 export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
 	if (!id) return;
-	try {
-		await serialDelete(client, id);
-		await SecureStore.deleteItemAsync(DEVICE_KEY);
-	} catch (err) {
-		// Already gone counts as done.
-		if (err instanceof ApiError && err.status === 404) await SecureStore.deleteItemAsync(DEVICE_KEY);
-	}
+	const work = (async () => {
+		try {
+			return await serialDelete(client, id);
+		} catch (err) {
+			// Already gone counts as done.
+			return err instanceof ApiError && err.status === 404;
+		}
+	})();
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const slow = new Promise<false>((resolve) => {
+		timer = setTimeout(() => resolve(false), DELETE_WAIT_MS);
+	});
+	const done = await Promise.race([work, slow]);
+	clearTimeout(timer);
+	// Not done in time (or not sent): the saved ID stays, so sign-out keeps
+	// a pending delete. A DELETE that finishes later changes nothing here.
+	if (done) await clearDeviceId(id);
 };
 
 /**
@@ -316,8 +342,8 @@ export const retryPendingDeletes = async (client: CoderClient, baseURL: string):
 	const resolved: PendingDelete[] = [];
 	for (const p of mine) {
 		try {
-			await serialDelete(client, p.deviceId);
-			resolved.push(p);
+			// Not sent without the deployment ID: keep it for the next try.
+			if (await serialDelete(client, p.deviceId)) resolved.push(p);
 		} catch (err) {
 			// Drop the entry only when the row is gone or belongs to another
 			// account (404). Keep it on network, auth, and server errors.

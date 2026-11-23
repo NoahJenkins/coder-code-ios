@@ -175,15 +175,21 @@ describe("parameters", () => {
 		const n = param({ type: "number", validation_min: 1, validation_max: 8 });
 		expect(validateParameter(n, "0")).toMatch(/1 or more/);
 		expect(validateParameter(n, "9")).toMatch(/8 or less/);
-		expect(validateParameter(n, "four")).toBe("Enter a whole number.");
+		expect(validateParameter(n, "four")).toBe("Enter a number.");
 		// Go's strconv.Atoi: whole numbers only, exact for 64-bit values.
 		expect(validateParameter(n, "2.5")).toBe("Enter a whole number.");
 		const big = param({ type: "number", validation_monotonic: "decreasing" });
 		expect(validateParameter(big, "9007199254740993", "9007199254740992")).toMatch(/or less/);
 		// A previous value that is not a whole number is not compared.
 		expect(validateParameter(param({ type: "number", validation_monotonic: "increasing" }), "2", "2.5")).toBeNull();
-		// A number without rules is not checked, like coderd.
+		// Without rules any Go float is fine; other text fails when the
+		// provider provisions it.
 		expect(validateParameter(param({ type: "number" }), "2.5")).toBeNull();
+		expect(validateParameter(param({ type: "number" }), "1e3")).toBeNull();
+		expect(validateParameter(param({ type: "number" }), "-")).toBe("Enter a number.");
+		expect(validateParameter(param({ type: "number" }), "auto")).toBe("Enter a number.");
+		// Go decodes JSON null into an empty list.
+		expect(validateParameter(param({ type: "list(string)" }), "null")).toBeNull();
 		// A multi-select value must be a JSON list.
 		expect(
 			validateParameter(param({ type: "list(string)", form_type: "multi-select", options: [{ value: "a" } as never] }), "one"),
@@ -369,57 +375,15 @@ describe("retired list options", () => {
 	});
 });
 
-describe("Go regular expressions", () => {
-	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
-	it("turns leading inline flags into JavaScript flags", () => {
-		expect(goRegExp("(?i)^eu$")?.test("EU")).toBe(true);
-		expect(goRegExp("(?is)^a.b$")?.test("A\nB")).toBe(true);
-		expect(goRegExp("(?U)a+")).toBeNull();
-		expect(goRegExp("[")).toBeNull();
+describe("Go regular expressions in validation", () => {
+	const { validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
+	it("validates with Go's regexp semantics", () => {
 		expect(check(param({ validation_regex: "(?i)^eu$" }), "us")).not.toBeNull();
 		expect(check(param({ validation_regex: "(?i)^eu$" }), "Eu")).toBeNull();
-	});
-});
-
-describe("RE2-only patterns", () => {
-	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
-	it("leaves patterns JavaScript reads differently to the server", () => {
-		for (const pattern of [
-			"(?i)\\Aeu\\z",
-			"^[[:alpha:]]+$",
-			"^[^[:digit:]]+$",
-			"^\\p{Greek}+$",
-			"^\\pL+$",
-			"(?P<x>a)",
-			"a(?i)b",
-			"\\Qa.b\\E",
-			"(?U)a+",
-			"^\\S+$",
-			"[]a]",
-			"a{,3}",
-		]) {
-			expect(goRegExp(pattern)).toBeNull();
-		}
-		// Go accepts "EU" for (?i)\Aeu\z; the app must not reject it.
-		expect(check(param({ validation_regex: "(?i)\\Aeu\\z" }), "EU")).toBeNull();
-		expect(goRegExp("^[a-z]+$")?.test("abc")).toBe(true);
-		// Go accepts these; the app must not reject them.
-		expect(check(param({ validation_regex: "^[^[:digit:]]+$" }), "abc")).toBeNull();
-		expect(check(param({ validation_regex: "^\\p{Greek}+$" }), "α")).toBeNull();
-	});
-
-	it("reads common patterns like RE2", () => {
-		expect(goRegExp("(?i)^[a-z0-9\\-_]{3,10}$")?.test("Ab-_9")).toBe(true);
-		// "." is one code point and excludes only \n.
-		expect(goRegExp("^.{2}$")?.test("😀\r")).toBe(true);
-		expect(goRegExp("^.$")?.test("\n")).toBe(false);
-		expect(goRegExp("(?s)^.$")?.test("\n")).toBe(true);
-		// An alternation and a quantifier are two choice points: left to coderd.
-		expect(goRegExp("^(?:us|eu)-\\d+$")).toBeNull();
-		expect(goRegExp("^(?:us|eu)$")?.test("eu")).toBe(true);
-		expect(goRegExp("^(a|ab)(c|bcd)$")).toBeNull();
-		// Two quantifiers can backtrack badly in JavaScript: left to coderd.
-		expect(goRegExp("^\\w+\\.\\w+$")).toBeNull();
+		// A slug rule a template can tighten: checked before anything stops.
+		expect(check(param({ validation_regex: "^[a-z]+(-[a-z]+)*$" }), "My Workspace")).not.toBeNull();
+		// Unsupported syntax is left to coderd.
+		expect(check(param({ validation_regex: "(a)\\1" }), "zz")).toBeNull();
 	});
 });
 
@@ -523,23 +487,6 @@ describe("simulateBuild", () => {
 	});
 });
 
-describe("RE2 patterns the app leaves to the server", () => {
-	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
-	it("skips multi-line anchors and repeated quantifiers", () => {
-		for (const pattern of ["(?m)^[a-z]+$", "^(a+)+$", "^(a|a)*$", "^(?:[a-z]+)*$", "^((ab)*c)+$"]) {
-			expect(goRegExp(pattern)).toBeNull();
-		}
-		expect(goRegExp("^(?:ab)+$")?.test("abab")).toBe(true);
-		// Two quantifiers (+ and ?) are left to coderd too.
-		expect(goRegExp("^(a+)?b$")).toBeNull();
-	});
-
-	it("skips very long values", () => {
-		expect(check(param({ validation_regex: "^a+$" }), "b".repeat(300))).toBeNull();
-		expect(check(param({ validation_regex: "^a+$" }), "b")).not.toBeNull();
-	});
-});
-
 describe("list(string) options", () => {
 	const { validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
 	const options = [
@@ -577,6 +524,14 @@ describe("simulateClassicBuild", () => {
 		const sim = simulateClassicBuild(params, { region: "us" }, { region: "eu" });
 		expect(sim.errors.region).toMatch(/cannot change/);
 		expect(sim.errors.size).toBe("Required.");
+	});
+
+	it("keeps an empty stored value empty and checks it as required", () => {
+		const v1 = [param({ name: "label", default_value: "dev" })];
+		const stop = simulateClassicBuild(v1, { label: "" }, {}, "stop");
+		expect(stop.values.label).toBe("");
+		const v2 = [param({ name: "label", required: true })];
+		expect(simulateClassicBuild(v2, stop.values, {}).errors.label).toBe("Required.");
 	});
 
 	it("keeps previous values that a stop's version lacks", () => {

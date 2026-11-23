@@ -216,6 +216,51 @@ describe("sign-out and push registration", () => {
 		expect(order).toEqual(["post-old", "delete", "post-new"]);
 	});
 
+	it("does not let a DELETE queued behind a stalled POST hold sign-out", async () => {
+		jest.useFakeTimers({ doNotFake: ["setImmediate", "nextTick", "queueMicrotask"] });
+		const flush = () => new Promise<void>((resolve) => setImmediate(() => resolve()));
+		try {
+			mockStore.set("coder.push.device.v1", "row-saved");
+			let posts = 0;
+			const client = fakeClient(
+				(method) => {
+					if (method === "POST") {
+						posts++;
+						return new Promise(() => undefined);
+					}
+					return Promise.resolve(undefined);
+				},
+				"https://stall.example.com",
+			);
+			// A launch-time re-registration stalls in its POST.
+			void push.registerForPush(client);
+			await flush();
+			expect(posts).toBe(1);
+
+			let signedOut = false;
+			const signOut = push.unregisterPush(client).then(() => {
+				signedOut = true;
+			});
+			await flush();
+			expect(signedOut).toBe(false);
+			jest.advanceTimersByTime(3_000);
+			await signOut;
+			// The DELETE never ran: the saved ID stays for a pending delete.
+			expect(apiCalls(client).filter((c) => c[0] === "DELETE")).toHaveLength(0);
+			expect(mockStore.get("coder.push.device.v1")).toBe("row-saved");
+		} finally {
+			jest.useRealTimers();
+		}
+	});
+
+	it("sends no DELETE when the deployment ID cannot be read", async () => {
+		mockStore.set("coder.push.device.v1", "row-x");
+		const client = fakeClient(async () => undefined, "https://noid.example.com", null);
+		await push.unregisterPush(client);
+		expect(apiCalls(client)).toHaveLength(0);
+		expect(mockStore.get("coder.push.device.v1")).toBe("row-x");
+	});
+
 	it("does not make another deployment wait for a stalled POST", async () => {
 		const stalled = fakeClient(() => new Promise(() => undefined));
 		const other = fakeClient(async () => ({ id: "row-other" }), "https://other.example.com");

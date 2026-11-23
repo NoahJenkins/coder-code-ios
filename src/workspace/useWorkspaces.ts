@@ -236,6 +236,13 @@ const unquoteGo = (inner: string): string => {
 };
 
 /**
+ * Counts form openings for the app's lifetime (not per screen), so a form
+ * opened again after the screen remounts never reuses an earlier
+ * evaluation.
+ */
+let formOpenings = 0;
+
+/**
  * The parameters a rejected build names. Field errors come first (dynamic
  * templates send them). Without them, the whole message must be classic
  * coderd's `Unable to validate parameter %q`. The detail is not read: it
@@ -329,8 +336,6 @@ export const useWorkspaceActions = () => {
 	const [pending, setPending] = useState<PendingAction>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [parameterRequest, setParameterRequest] = useState<ParameterRequest | null>(null);
-	// Each form opening gets a new number, so a reopened form starts fresh.
-	const formRevision = useRef(0);
 
 	const refresh = useCallback(
 		async (workspaceId: string) => {
@@ -395,7 +400,7 @@ export const useWorkspaceActions = () => {
 				ask: TemplateVersionParameter[],
 				draft?: ParameterValues,
 			) => {
-				formRevision.current += 1;
+				formOpenings += 1;
 				setParameterRequest({
 					workspace: at,
 					buildId: at.latest_build.id,
@@ -405,7 +410,7 @@ export const useWorkspaceActions = () => {
 					previous: atPrevious,
 					dynamic: isDynamic(at),
 					draft,
-					revision: formRevision.current,
+					revision: formOpenings,
 				});
 			};
 			const names = (blocked: readonly { name: string; display_name?: string }[]) =>
@@ -632,6 +637,12 @@ export const useWorkspaceActions = () => {
 				});
 			} catch (err) {
 				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
+				// Not a parameter rejection (for example a 503): keep the form
+				// and its values, tied to this update's own build, so the next
+				// tap checks again from there.
+				if (stopBuildId && !(err instanceof ApiError && err.status === 400)) {
+					setParameterRequest((r) => (r ? { ...r, buildId: ownBuildId, draft } : r));
+				}
 				if (err instanceof ApiError && err.status === 400) {
 					// Rebuild the form from one consistent state after the
 					// failure: the current build and its own parameters.

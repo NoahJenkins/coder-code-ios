@@ -3,6 +3,8 @@
  * parameters. They follow the web UI (site/src/modules/workspaces/actions.ts
  * and site/src/modules/apps/apps.ts in coder-code) so both clients agree.
  */
+import { re2Match } from "./re2";
+
 import type {
 	DynamicParametersResponse,
 	FriendlyDiagnostic,
@@ -432,9 +434,11 @@ export const simulateClassicBuild = (
 			errors.set(p.name, "Required.");
 			continue;
 		}
-		let value = given ?? (p.ephemeral ? undefined : before) ?? p.default_value ?? "";
-		if (value === "" && !p.required) value = p.default_value ?? "";
-		const error = validateParameter(p, value, before);
+		// coderd stores the resolved value as is (an empty value stays empty)
+		// and validates an empty optional value through its default.
+		const value = given ?? (p.ephemeral ? undefined : before) ?? p.default_value ?? "";
+		const checked = value === "" && !p.required ? (p.default_value ?? "") : value;
+		const error = validateParameter(p, checked, before);
 		if (error) errors.set(p.name, error);
 		stored.set(p.name, value);
 	}
@@ -510,10 +514,23 @@ export const parseList = (value: string): string[] => {
 	}
 };
 
+/**
+ * Go's strconv.ParseFloat(value, 64) accepts it: the Terraform provider
+ * checks every number parameter this way when it provisions.
+ */
+export const isGoFloat = (value: string): boolean => {
+	if (/^[+-]?(inf|infinity|nan)$/i.test(value)) return true;
+	if (/^[+-]?0[xX]([0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)[pP][+-]?\d+$/.test(value)) return true;
+	// A finite value: a decimal that overflows is an error in Go too.
+	return /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(value) && Number.isFinite(Number(value));
+};
+
 /** A JSON list of strings, or null when the value is not one (coderd's check). */
 export const parseListStrict = (value: string): string[] | null => {
 	try {
 		const parsed: unknown = JSON.parse(value);
+		// Go decodes JSON null into an empty list.
+		if (parsed === null) return [];
 		return Array.isArray(parsed) && parsed.every((v) => typeof v === "string") ? parsed : null;
 	} catch {
 		return null;
@@ -556,8 +573,10 @@ export const validateParameter = (
 		if (chosen === null || chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
 	}
 	if (isListParameter(param) && parseListStrict(value) === null) return "Enter a list of values.";
-	// Like coderd, a number is checked only when it has a rule (min, max, or
-	// monotonic), and then it must be a whole number (Go's strconv.Atoi).
+	// Every number must parse as a float, or provisioning fails. With a rule
+	// (min, max, or monotonic), coderd also needs a whole number
+	// (Go's strconv.Atoi).
+	if (param.type === "number" && !isGoFloat(value)) return param.validation_error || "Enter a number.";
 	const hasRule =
 		param.validation_min !== undefined ||
 		param.validation_max !== undefined ||
@@ -577,137 +596,14 @@ export const validateParameter = (
 	if (param.type === "bool" && value !== "true" && value !== "false") {
 		return "Choose true or false.";
 	}
-	if (param.type === "string" && param.validation_regex && value.length <= MAX_LOCAL_REGEX_INPUT) {
-		const re = goRegExp(param.validation_regex);
-		// null: a pattern the app does not check; the server still checks it.
-		if (re && !re.test(value)) {
+	if (param.type === "string" && param.validation_regex) {
+		// Go's regexp semantics, in linear time. null: a pattern the matcher
+		// does not support (for example a backreference); coderd checks it.
+		if (re2Match(param.validation_regex, value) === false) {
 			return param.validation_error || "The value has the wrong format.";
 		}
 	}
 	return null;
-};
-
-/** Longer values are left to the server, so a slow pattern cannot stall the app. */
-const MAX_LOCAL_REGEX_INPUT = 256;
-
-/**
- * Counts choice points outside character classes: quantifiers (*, +, ?,
- * {n,m}) and alternations (|). JavaScript backtracks, unlike RE2: with two
- * or more, a value that almost matches can take polynomial or exponential
- * time. With at most one, a check of a value up to MAX_LOCAL_REGEX_INPUT
- * stays fast.
- */
-const choicePoints = (source: string): number => {
-	let count = 0;
-	for (let i = 0; i < source.length; i++) {
-		const c = source[i];
-		if (c === "\\") i++;
-		else if (c === "[") {
-			while (i < source.length && source[i] !== "]") i += source[i] === "\\" ? 2 : 1;
-		} else if (c === "(" && source.startsWith("?:", i + 1)) i += 2;
-		else if ("*+?{|".includes(c)) count++;
-	}
-	return count;
-};
-
-/**
- * Translates an RE2 pattern body to JavaScript (with the `u` flag), or
- * returns null. Only syntax that both engines read the same way passes:
- * literals, escaped punctuation, \d \w \b \t \n \r, simple character
- * classes, (...) and (?:...) groups, alternation, anchors, and quantifiers.
- * Anything else (POSIX classes, \p, \A, \z, \s, named groups, flags inside
- * the pattern, ...) returns null, and the server checks the value.
- */
-const translateRE2 = (source: string, flags: string): string | null => {
-	// With "i" and "u", JavaScript's \b also treats U+017F and U+212A as word
-	// characters; RE2 does not.
-	const dotAll = flags.includes("s");
-	if (flags.includes("i") && /\\b/.test(source)) return null;
-	const isPunct = (c: string) => /^[!-/:-@[-`{-~]$/.test(c);
-	const escape = (c: string | undefined): string | null =>
-		c !== undefined && ("dwbtnr".includes(c) || isPunct(c)) ? `\\${c}` : null;
-	let out = "";
-	let i = 0;
-	while (i < source.length) {
-		const c = source[i];
-		if (c === "\\") {
-			const e = escape(source[i + 1]);
-			if (e === null) return null;
-			out += e;
-			i += 2;
-		} else if (c === "[") {
-			let j = i + 1;
-			let cls = "[";
-			if (source[j] === "^") {
-				cls += "^";
-				j++;
-			}
-			// RE2 reads a leading "]" as a literal; JavaScript as the end.
-			if (source[j] === "]") return null;
-			while (j < source.length && source[j] !== "]") {
-				const d = source[j];
-				if (d === "[" && source[j + 1] === ":") return null;
-				if (d === "\\") {
-					const next = source[j + 1];
-					// \b means backspace in a JavaScript class, not in RE2.
-					if (next === "b") return null;
-					const e = escape(next);
-					if (e === null) return null;
-					cls += e;
-					j += 2;
-				} else {
-					cls += d === "[" ? "\\[" : d;
-					j++;
-				}
-			}
-			if (j >= source.length) return null;
-			out += `${cls}]`;
-			i = j + 1;
-		} else if (c === "(") {
-			if (source[i + 1] === "?") {
-				if (source[i + 2] !== ":") return null;
-				out += "(?:";
-				i += 3;
-			} else {
-				out += "(";
-				i++;
-			}
-		} else if (c === "{") {
-			const m = /^\{\d+(,\d*)?\}/.exec(source.slice(i));
-			if (!m) return null;
-			out += m[0];
-			i += m[0].length;
-		} else if (c === ".") {
-			// RE2's "." excludes only \n; JavaScript's also \r, U+2028, U+2029.
-			out += dotAll ? "." : "[^\\n]";
-			i++;
-		} else {
-			out += c;
-			i++;
-		}
-	}
-	return out;
-};
-
-/**
- * Compiles a Go (RE2) pattern as a JavaScript RegExp, or returns null. Go
- * writes flags inline at the start, such as "(?i)^eu$"; JavaScript needs them
- * as flags. Returns null when JavaScript cannot read the pattern the same
- * way; the server still checks the value.
- */
-export const goRegExp = (pattern: string): RegExp | null => {
-	// Not "m": RE2 ends a line only at \n, JavaScript also at \r and others.
-	const inline = /^\(\?([is]+)\)/.exec(pattern);
-	const flags = inline ? [...new Set(inline[1])].join("") : "";
-	const body = inline ? pattern.slice(inline[0].length) : pattern;
-	if (choicePoints(body) > 1) return null;
-	const source = translateRE2(body, flags);
-	if (source === null) return null;
-	try {
-		return new RegExp(source, `${flags}u`);
-	} catch {
-		return null;
-	}
 };
 
 export const validateParameters = (

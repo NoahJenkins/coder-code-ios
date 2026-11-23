@@ -242,12 +242,19 @@ function DetailsStep({
 				return;
 			}
 			if (err instanceof ApiError && err.validations.length > 0) {
-				const name = err.validations.find((v) => v.field === "name");
+				// coderd names a parameter's error by the parameter's name, and a
+				// template can have a parameter called "name". Parameter errors
+				// come with "Unable to validate parameter(s)"; only other
+				// responses describe the workspace name.
+				const forParameters = /^Unable to validate parameter/.test(err.message);
+				const name = forParameters ? undefined : err.validations.find((v) => v.field === "name");
 				if (name) setNameError(name.detail);
 				setErrors(
 					redact(
 						Object.fromEntries(
-							err.validations.filter((v) => v.field !== "name").map((v) => [v.field, v.detail]),
+							err.validations
+								.filter((v) => forParameters || v.field !== "name")
+								.map((v) => [v.field, v.detail]),
 						),
 					),
 				);
@@ -265,6 +272,7 @@ function DetailsStep({
 				style={formStyles.input}
 				value={name}
 				onChangeText={(t) => {
+					selection.current += 1;
 					setName(t);
 					setNameError(null);
 				}}
