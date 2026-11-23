@@ -10,12 +10,14 @@ function Field({
 	value,
 	error,
 	locked,
+	lockedHint,
 	onChange,
 }: {
 	param: FormParameter;
 	value: string;
 	error?: string;
 	locked: boolean;
+	lockedHint: string;
 	onChange: (value: string) => void;
 }) {
 	const label = param.display_name || param.name;
@@ -115,7 +117,7 @@ function Field({
 			{param.description_plaintext ? (
 				<Text style={formStyles.hint}>{param.description_plaintext}</Text>
 			) : null}
-			{locked ? <Text style={formStyles.hint}>Set by the preset.</Text> : null}
+			{locked ? <Text style={formStyles.hint}>{lockedHint}</Text> : null}
 			{param.ephemeral ? <Text style={formStyles.hint}>Used for this build only.</Text> : null}
 			{control}
 			{error ? <Text style={formStyles.error}>{error}</Text> : null}
@@ -129,13 +131,16 @@ export function ParameterForm({
 	values,
 	errors,
 	locked = new Set(),
+	lockedHint = "Set by the preset.",
 	onChange,
 }: {
 	parameters: readonly FormParameter[];
 	values: ParameterValues;
 	errors: Record<string, string>;
-	/** Names that a preset sets. */
+	/** Names that cannot change here (set by a preset, or immutable). */
 	locked?: Set<string>;
+	/** Why locked fields cannot change. */
+	lockedHint?: string;
 	onChange: (name: string, value: string) => void;
 }) {
 	return (
@@ -147,6 +152,7 @@ export function ParameterForm({
 					value={values[p.name] ?? ""}
 					error={errors[p.name]}
 					locked={locked.has(p.name)}
+					lockedHint={lockedHint}
 					onChange={(v) => onChange(p.name, v)}
 				/>
 			))}

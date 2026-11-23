@@ -101,14 +101,11 @@ export const pushGeneration = (): number => generation;
  * registration to settle. The generation changes before the first await, so
  * nothing can start registering in between.
  */
-/** How long registration waits for the APNs token. */
-const TOKEN_WAIT_MS = 30_000;
-
-let postChain: Promise<unknown> = Promise.resolve();
-/** Runs registration POSTs one after another, in call order. */
-const serialPost = <T,>(post: () => Promise<T>): Promise<T> => {
-	const run = postChain.then(post, post);
-	postChain = run.catch(() => undefined);
+/** Registration POSTs per deployment, one after another in call order. */
+const postChains = new Map<string, Promise<unknown>>();
+const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => {
+	const run = (postChains.get(baseURL) ?? Promise.resolve()).then(post, post);
+	postChains.set(baseURL, run.catch(() => undefined));
 	return run;
 };
 
@@ -124,10 +121,14 @@ export const cancelPushRegistration = async (): Promise<void> => {
 	const running = current;
 	if (!running) return;
 	running.cancelled = true;
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	await Promise.race([
 		running.done.catch(() => undefined),
-		new Promise((resolve) => setTimeout(resolve, CANCEL_WAIT_MS)),
+		new Promise((resolve) => {
+			timer = setTimeout(resolve, CANCEL_WAIT_MS);
+		}),
 	]);
+	clearTimeout(timer);
 };
 
 export const registerForPush = (
@@ -164,16 +165,13 @@ const registerOnce = async (
 
 	let token: string;
 	try {
-		// Without a network, iOS can hold the token request indefinitely.
-		// Expo shares one native request across callers; that is harmless
-		// (the token belongs to the app on this phone, not to an account), but
-		// do not wait on it forever.
-		const result = await Promise.race([
-			Notifications.getDevicePushTokenAsync(),
-			new Promise<null>((resolve) => setTimeout(() => resolve(null), TOKEN_WAIT_MS)),
-		]);
-		if (!result) return { status: "unavailable" };
-		token = result.data as string;
+		// Without a network, iOS can hold the token request until it connects.
+		// Wait for it: a late token still registers the session (the checks
+		// below stop an ended one), and sign-out never waits on this for more
+		// than CANCEL_WAIT_MS. Expo shares one native request across callers;
+		// that is harmless, because the token belongs to the app on this
+		// phone, not to an account.
+		token = (await Notifications.getDevicePushTokenAsync()).data as string;
 	} catch {
 		// The simulator without push support, or a build without the entitlement.
 		return { status: "unavailable" };
@@ -187,10 +185,11 @@ const registerOnce = async (
 			bundle_id: Application.applicationId ?? "",
 			environment: await apnsEnvironment(),
 		};
-		// One registration POST at a time, across sessions. The server moves a
-		// token to whoever registers it last, so a late POST from a session
-		// that ended must not land after the next session's POST.
-		const device = await serialPost(async () => {
+		// One registration POST at a time per deployment, across sessions. The
+		// server moves a token to whoever registers it last, so a late POST
+		// from a session that ended must not land after the next session's
+		// POST. Other deployments have their own rows and do not wait.
+		const device = await serialPost(client.baseURL, async () => {
 			if (cancelled()) return null;
 			return client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", { body });
 		});

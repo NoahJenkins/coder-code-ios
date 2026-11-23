@@ -30,6 +30,10 @@ function Body({
 		dropRetiredOptions(request.ask, initialParameterValues(request.ask, { previous: request.previous })),
 	);
 	const [errors, setErrors] = useState<Record<string, string>>({});
+	// Immutable fields that already have a value cannot change.
+	const [locked] = useState(
+		() => new Set(request.ask.filter((p) => !p.mutable && request.previous.some((v) => v.name === p.name)).map((p) => p.name)),
+	);
 
 	const submit = () => {
 		const next = validateParameters(request.ask, values, request.previous);
@@ -46,6 +50,8 @@ function Body({
 				parameters={request.ask}
 				values={values}
 				errors={errors}
+				locked={locked}
+				lockedHint="Set when the workspace was created. It cannot change."
 				onChange={(n, v) => setValues((prev) => ({ ...prev, [n]: v }))}
 			/>
 			{error ? <Text style={styles.error}>{error}</Text> : null}
@@ -89,7 +95,8 @@ export function ParameterSheet({
 				</View>
 				{request ? (
 					<Body
-						key={request.versionId + request.ask.map((p) => p.name).join()}
+						// A new build means new values: start the form again.
+						key={`${request.buildId}:${request.versionId}:${request.ask.map((p) => p.name).join()}`}
 						request={request}
 						busy={busy}
 						error={error}

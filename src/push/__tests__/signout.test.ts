@@ -163,5 +163,37 @@ describe("sign-out and push registration", () => {
 			{ baseURL: "https://coder.example.com", deviceId: "row-a" },
 		]);
 	});
+
+	it("does not make another deployment wait for a stalled POST", async () => {
+		const stalled = fakeClient(() => new Promise(() => undefined));
+		const other = {
+			baseURL: "https://other.example.com",
+			request: jest.fn(async () => ({ id: "row-other" })),
+		} as unknown as CoderClient;
+
+		void push.registerForPush(stalled);
+		await new Promise((r) => setTimeout(r, 0));
+		const cancel = push.cancelPushRegistration();
+		await push.registerForPush(other, () => false, push.pushGeneration());
+		expect(other.request).toHaveBeenCalledTimes(1);
+		await cancel;
+	}, 10_000);
+
+	it("registers with a token that arrives late", async () => {
+		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
+		let deliver: (v: unknown) => void = () => undefined;
+		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(
+			() => new Promise((resolve) => (deliver = resolve)),
+		);
+		const client = {
+			baseURL: "https://late.example.com",
+			request: jest.fn(async () => ({ id: "row-late" })),
+		} as unknown as CoderClient;
+		const registration = push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 50));
+		deliver({ data: "cd".repeat(32) });
+		expect((await registration).status).toBe("registered");
+		expect(client.request).toHaveBeenCalledTimes(1);
+	});
 });
 

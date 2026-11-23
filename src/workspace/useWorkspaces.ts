@@ -252,6 +252,8 @@ const waitForBuild = async (client: CoderClient, workspaceId: string, build: Wor
 /** An update that needs values for some parameters first. */
 export interface ParameterRequest {
 	workspace: Workspace;
+	/** The build that `previous` came from. The form's values belong to it. */
+	buildId: string;
 	versionId: string;
 	/** All parameters of the new version. */
 	parameters: TemplateVersionParameter[];
@@ -307,47 +309,58 @@ export const useWorkspaceActions = () => {
 	 * chained start, which needs template admin rights.
 	 */
 	const update = useCallback(
-		async (ws: Workspace, values?: WorkspaceBuildParameter[], versionId?: string) => {
+		async (ws: Workspace, values?: WorkspaceBuildParameter[], versionId?: string, basedOnBuildId?: string) => {
 			const targetVersion =
 				versionId ?? (await getTemplate(client, ws.template_id)).active_version_id;
+			// Always work from the current state, never from the snapshot a
+			// form was opened with.
+			const now = await getWorkspace(client, ws.id);
 			const [parameters, previous] = await Promise.all([
 				getRichParameters(client, targetVersion),
-				getBuildParameters(client, ws.latest_build.id),
+				getBuildParameters(client, now.latest_build.id),
 			]);
+			const openForm = (at: Workspace, atPrevious: WorkspaceBuildParameter[], ask: TemplateVersionParameter[]) =>
+				setParameterRequest({
+					workspace: at,
+					buildId: at.latest_build.id,
+					versionId: targetVersion,
+					parameters,
+					ask,
+					previous: atPrevious,
+				});
 			const explainBlocked = (blocked: readonly { name: string; display_name?: string }[]) =>
 				new Error(
 					`The new template version does not accept the current value of ${blocked
 						.map((p) => `"${p.display_name || p.name}"`)
 						.join(", ")}, and it cannot change after creation. Ask a template admin to fix the template, or create a new workspace.`,
 				);
-			// Check every value the new version needs before anything stops
-			// the workspace.
-			if (!values) {
+
+			// Values from a form belong to the build it was opened with. If
+			// another build ran since, show the form again with fresh values.
+			if (values && basedOnBuildId !== now.latest_build.id) {
+				openForm(now, previous, recheckAsk(parameters, previous));
+				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
+			}
+			// Check everything before anything stops the workspace.
+			if (values) {
+				const prev = new Map(previous.map((p) => [p.name, p.value]));
+				const changedImmutable = parameters.filter(
+					(p) =>
+						!p.mutable &&
+						prev.has(p.name) &&
+						values.some((v) => v.name === p.name && v.value !== prev.get(p.name)),
+				);
+				if (changedImmutable.length > 0) throw explainBlocked(changedImmutable);
+			} else {
 				const ask = parametersToAsk(parameters, previous);
 				const blocked = blockedParameters(ask, previous);
 				if (blocked.length > 0) throw explainBlocked(blocked);
 				if (ask.length > 0) {
-					setParameterRequest({ workspace: ws, versionId: targetVersion, parameters, ask, previous });
+					openForm(now, previous, ask);
 					return;
 				}
 			}
-			// Work from the current state, not the snapshot the form was opened
-			// with: after a rejected start the workspace is already stopped, and
-			// a retry must not send a second stop.
-			const now = await getWorkspace(client, ws.id);
-			// The values were checked against the build the form was opened
-			// with. If another build ran since, check them again first.
-			if (values && now.latest_build.id !== ws.latest_build.id) {
-				const fresh = await getBuildParameters(client, now.latest_build.id);
-				setParameterRequest({
-					workspace: now,
-					versionId: targetVersion,
-					parameters,
-					ask: recheckAsk(parameters, fresh),
-					previous: fresh,
-				});
-				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
-			}
+
 			const wasRunning = now.latest_build.status === "running";
 			await stopAndWait(now);
 			try {
@@ -359,19 +372,23 @@ export const useWorkspaceActions = () => {
 			} catch (err) {
 				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
 				if (err instanceof ApiError && err.status === 400) {
+					// Rebuild the form from one consistent state after the
+					// failure: the current build and its own parameters.
+					const after = await getWorkspace(client, ws.id).catch(() => now);
+					const afterPrevious =
+						after.latest_build.id === now.latest_build.id
+							? previous
+							: await getBuildParameters(client, after.latest_build.id).catch(() => previous);
 					// Field errors name the parameters. Classic templates can
 					// fail without them; then offer every changeable parameter.
 					const rejected = err.validations.map((v) => v.field);
 					const ask =
 						rejected.length > 0
-							? parametersToAsk(parameters, previous, rejected)
+							? parametersToAsk(parameters, afterPrevious, rejected)
 							: parameters.filter((p) => p.mutable && !p.ephemeral);
-					const blocked = blockedParameters(ask, previous);
+					const blocked = blockedParameters(ask, afterPrevious);
 					if (blocked.length > 0) throw new Error(prefix + explainBlocked(blocked).message);
-					// The form keeps the state after this failure, so a retry
-					// does not count the stop as "changed while open".
-					const after = await getWorkspace(client, ws.id).catch(() => now);
-					setParameterRequest({ workspace: after, versionId: targetVersion, parameters, ask, previous });
+					openForm(after, afterPrevious, ask);
 					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
 				}
 				if (prefix && err instanceof Error) throw new Error(prefix + err.message);
@@ -419,7 +436,7 @@ export const useWorkspaceActions = () => {
 						});
 						break;
 					case "update":
-						await update(ws, values, parameterRequest?.versionId);
+						await update(ws, values, parameterRequest?.versionId, parameterRequest?.buildId);
 						break;
 					case "activate":
 						await activateWorkspace(client, ws.id);
