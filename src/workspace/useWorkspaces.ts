@@ -353,7 +353,10 @@ export const useWorkspaceActions = () => {
 			// Values from a form belong to the build it was opened with. If
 			// another build ran since, show the form again with fresh values.
 			if (values && basedOnBuildId !== now.latest_build.id) {
-				openForm(now, previous, recheckAsk(parameters, previous));
+				const ask = recheckAsk(parameters, previous);
+				const blocked = blockedParameters(ask, previous);
+				if (blocked.length > 0) throw explainBlocked(blocked);
+				openForm(now, previous, ask);
 				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
 			}
 			// Check everything before anything stops the workspace.

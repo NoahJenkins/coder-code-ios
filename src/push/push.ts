@@ -153,9 +153,6 @@ export const cancelPushRegistration = async (): Promise<void> => {
 	clearTimeout(timer);
 };
 
-/** True while a registration is running. */
-export const isRegistering = (): boolean => current !== null;
-
 export const registerForPush = (
 	client: CoderClient,
 	/** True after the session ended; registration then stops. */

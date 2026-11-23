@@ -6,7 +6,7 @@ import { AppState } from "react-native";
 import { useClient } from "@/auth/session";
 import { useSplit } from "@/layout/split";
 
-import { chatIdFromNotification, isRegistering, pushGeneration, registerForPush, retryPendingDeletes } from "./push";
+import { chatIdFromNotification, pushGeneration, registerForPush, retryPendingDeletes } from "./push";
 
 /**
  * Registers for push after sign-in, opens the chat when the user taps a
@@ -42,12 +42,21 @@ export const usePushNotifications = () => {
 		// and the registration then stops.
 		const startGeneration = pushGeneration();
 		let registered = false;
-		const attempt = async () => {
-			if (cancelled || registered || isRegistering()) return;
-			await retryPendingDeletes(client, client.baseURL).catch(() => undefined);
-			if (cancelled) return;
-			const result = await registerForPush(client, () => cancelled, startGeneration);
-			registered = result.status === "registered" || result.status === "denied" || result.status === "unsupported";
+		// One attempt at a time for this session, from the pending deletes
+		// through the registration. Another session (for example on another
+		// deployment) has its own guard and never waits on this one.
+		let running: Promise<void> | null = null;
+		const attempt = () => {
+			if (cancelled || registered || running) return running ?? Promise.resolve();
+			running = (async () => {
+				await retryPendingDeletes(client, client.baseURL).catch(() => undefined);
+				if (cancelled) return;
+				const result = await registerForPush(client, () => cancelled, startGeneration);
+				registered = result.status === "registered" || result.status === "denied" || result.status === "unsupported";
+			})().finally(() => {
+				running = null;
+			});
+			return running;
 		};
 		void attempt().catch(() => {
 			// Push is optional. The app works without it.
