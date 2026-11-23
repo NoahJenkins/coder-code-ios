@@ -1,11 +1,12 @@
 import * as Notifications from "expo-notifications";
 import { useGlobalSearchParams } from "expo-router";
 import { useEffect, useRef } from "react";
+import { AppState } from "react-native";
 
 import { useClient } from "@/auth/session";
 import { useSplit } from "@/layout/split";
 
-import { chatIdFromNotification, pushGeneration, registerForPush, retryPendingDeletes } from "./push";
+import { chatIdFromNotification, isRegistering, pushGeneration, registerForPush, retryPendingDeletes } from "./push";
 
 /**
  * Registers for push after sign-in, opens the chat when the user taps a
@@ -40,14 +41,25 @@ export const usePushNotifications = () => {
 		// Read now: a sign-out during the retry below changes the generation,
 		// and the registration then stops.
 		const startGeneration = pushGeneration();
-		void (async () => {
+		let registered = false;
+		const attempt = async () => {
+			if (cancelled || registered || isRegistering()) return;
 			await retryPendingDeletes(client, client.baseURL).catch(() => undefined);
-			if (!cancelled) await registerForPush(client, () => cancelled, startGeneration);
-		})().catch(() => {
+			if (cancelled) return;
+			const result = await registerForPush(client, () => cancelled, startGeneration);
+			registered = result.status === "registered" || result.status === "denied" || result.status === "unsupported";
+		};
+		void attempt().catch(() => {
 			// Push is optional. The app works without it.
+		});
+		// A registration that could not finish (offline, no deployment ID yet)
+		// tries again when the app comes back to the foreground.
+		const sub = AppState.addEventListener("change", (next) => {
+			if (next === "active") void attempt().catch(() => undefined);
 		});
 		return () => {
 			cancelled = true;
+			sub.remove();
 		};
 	}, [client]);
 

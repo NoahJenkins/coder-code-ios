@@ -207,6 +207,21 @@ export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean
 };
 
 /**
+ * Reads the workspace and returns it if its latest build is still the one the
+ * user saw, in the same state. Otherwise it throws, and nothing is sent.
+ */
+const assertUnchanged = async (client: CoderClient, seen: Workspace): Promise<Workspace> => {
+	const latest = await getWorkspace(client, seen.id);
+	if (
+		latest.latest_build.id !== seen.latest_build.id ||
+		latest.latest_build.status !== seen.latest_build.status
+	) {
+		throw new Error("The workspace changed since you looked at it. Check it, then try again.");
+	}
+	return latest;
+};
+
+/**
  * The fields to show when the workspace changed while the update form was
  * open: the ones that need a value, or every changeable one.
  */
@@ -369,12 +384,20 @@ export const useWorkspaceActions = () => {
 			if (latest.latest_build.id !== now.latest_build.id) {
 				if (values) {
 					const latestPrevious = await getBuildParameters(client, latest.latest_build.id);
-					openForm(latest, latestPrevious, recheckAsk(parameters, latestPrevious));
+					const ask = recheckAsk(parameters, latestPrevious);
+					const blocked = blockedParameters(ask, latestPrevious);
+					if (blocked.length > 0) throw explainBlocked(blocked);
+					openForm(latest, latestPrevious, ask);
 				}
 				throw new Error("Another build ran on this workspace just now. Check it, then update again.");
 			}
-			const wasRunning = now.latest_build.status === "running";
-			await stopAndWait(now);
+			// Decide from this final snapshot: the same build can have moved on
+			// (for example from starting to running) since the first read.
+			if (isTransitioning(latest.latest_build.status)) {
+				throw new Error("A build is running on this workspace. Update again when it finishes.");
+			}
+			const wasRunning = latest.latest_build.status === "running";
+			await stopAndWait(latest);
 			try {
 				await createWorkspaceBuild(client, ws.id, {
 					transition: "start",
@@ -426,11 +449,16 @@ export const useWorkspaceActions = () => {
 			setPending(action);
 			setError(null);
 			try {
+				// Act only on the build the user saw. If another client changed
+				// the workspace since, do nothing and let the user look again.
+				const current = ["start", "stop", "restart", "retry", "delete"].includes(action)
+					? await assertUnchanged(client, ws)
+					: ws;
 				switch (action) {
 					case "start":
 						await createWorkspaceBuild(client, ws.id, {
 							transition: "start",
-							template_version_id: startVersionId(ws),
+							template_version_id: startVersionId(current),
 						});
 						break;
 					case "stop":
@@ -440,11 +468,11 @@ export const useWorkspaceActions = () => {
 						// Stop, wait for that build, then start the same version
 						// (pinned, so a promotion meanwhile is not an upgrade). See
 						// update for why this does not use a chained start.
-						await stopAndWait(ws);
+						await stopAndWait(current);
 						try {
 							await createWorkspaceBuild(client, ws.id, {
 								transition: "start",
-								template_version_id: startVersionId(ws),
+								template_version_id: startVersionId(current),
 							});
 						} catch (err) {
 							throw new Error(
@@ -454,8 +482,8 @@ export const useWorkspaceActions = () => {
 						break;
 					case "retry":
 						await createWorkspaceBuild(client, ws.id, {
-							transition: ws.latest_build.transition,
-							template_version_id: ws.latest_build.template_version_id,
+							transition: current.latest_build.transition,
+							template_version_id: current.latest_build.template_version_id,
 						});
 						break;
 					case "update":

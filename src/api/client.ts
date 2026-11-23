@@ -79,7 +79,17 @@ export class CoderClient {
 	async request<T>(
 		method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE",
 		path: string,
-		options: { query?: Query; body?: unknown; signal?: AbortSignal } = {},
+		options: {
+			query?: Query;
+			body?: unknown;
+			signal?: AbortSignal;
+			/**
+			 * Resend after a 401 and a token refresh (default true). Set false
+			 * for requests that depend on state checked just before them, such
+			 * as workspace builds: the state can change during the refresh.
+			 */
+			replayAfterRefresh?: boolean;
+		} = {},
 	): Promise<T> {
 		const send = async (token: string) =>
 			fetch(buildURL(this.credentials.baseURL, path, options.query), {
@@ -99,6 +109,9 @@ export class CoderClient {
 		let res = await send(await this.credentials.getAccessToken());
 		if (res.status === 401) {
 			const token = await this.credentials.refreshAccessToken();
+			if (token && options.replayAfterRefresh === false) {
+				throw new ApiError(401, "Your sign-in was renewed. Try the action again.");
+			}
 			if (token) {
 				res = await send(token);
 			}

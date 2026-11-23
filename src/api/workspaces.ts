@@ -46,6 +46,8 @@ export const createWorkspaceBuild = (
 ) =>
 	client.request<WorkspaceBuild>("POST", `/api/v2/workspaces/${workspaceId}/builds`, {
 		body: { reason: "dashboard", ...req },
+		// The caller checked the workspace just before; do not resend blindly.
+		replayAfterRefresh: false,
 	});
 
 /**

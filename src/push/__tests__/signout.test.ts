@@ -28,14 +28,21 @@ jest.mock("expo-application", () => ({
 // Imported after the mocks.
 const push = jest.requireActual<typeof import("../push")>("../push");
 
-/** Build info is refused, so registration orders by URL. */
-const withBuildInfo = (handler: (method: string, path: string) => Promise<unknown>) =>
-	jest.fn((method: string, path: string) =>
-		path === "/api/v2/buildinfo" ? Promise.reject(new Error("no build info")) : handler(method, path),
-	);
+/** Build info answers with a deployment ID per URL, unless `deploymentId` is null. */
+const withBuildInfo = (
+	handler: (method: string, path: string) => Promise<unknown>,
+	deploymentId: string | null,
+) =>
+	jest.fn((method: string, path: string) => {
+		if (path !== "/api/v2/buildinfo") return handler(method, path);
+		return deploymentId ? Promise.resolve({ deployment_id: deploymentId }) : Promise.reject(new Error("offline"));
+	});
 
-const fakeClient = (handler: (method: string, path: string) => Promise<unknown>, baseURL = "https://coder.example.com") =>
-	({ baseURL, request: withBuildInfo(handler) }) as unknown as CoderClient;
+const fakeClient = (
+	handler: (method: string, path: string) => Promise<unknown>,
+	baseURL = "https://coder.example.com",
+	deploymentId: string | null = `deployment-of-${baseURL}`,
+) => ({ baseURL, request: withBuildInfo(handler, deploymentId) }) as unknown as CoderClient;
 
 /** Calls other than the build info lookup. */
 const apiCalls = (client: CoderClient) =>
@@ -195,6 +202,12 @@ describe("sign-out and push registration", () => {
 		deliver({ data: "cd".repeat(32) });
 		expect((await registration).status).toBe("registered");
 		expect(apiCalls(client)).toHaveLength(1);
+	});
+
+	it("waits instead of registering when the deployment ID cannot be read", async () => {
+		const client = fakeClient(async () => ({ id: "row" }), "https://nobuildinfo.example.com", null);
+		expect((await push.registerForPush(client)).status).toBe("unavailable");
+		expect(apiCalls(client)).toHaveLength(0);
 	});
 });
 

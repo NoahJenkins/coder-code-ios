@@ -102,11 +102,13 @@ export const pushGeneration = (): number => generation;
  * nothing can start registering in between.
  */
 /**
- * The key for ordering registrations: the server's deployment ID, so two
- * URLs for one deployment share one order. Falls back to the URL.
+ * The key for ordering registrations: the server's deployment ID, so every
+ * URL for one deployment shares one order. Null when it cannot be read; then
+ * registration waits for a later attempt instead of using a different key,
+ * which could put two sessions' POSTs in different orders.
  */
 const deploymentIds = new Map<string, string>();
-const deploymentKey = async (client: CoderClient): Promise<string> => {
+const deploymentKey = async (client: CoderClient): Promise<string | null> => {
 	const known = deploymentIds.get(client.baseURL);
 	if (known) return known;
 	try {
@@ -116,9 +118,9 @@ const deploymentKey = async (client: CoderClient): Promise<string> => {
 			return info.deployment_id;
 		}
 	} catch {
-		// Use the URL.
+		// Try again at the next attempt.
 	}
-	return client.baseURL;
+	return null;
 };
 
 /** Registration POSTs per deployment, one after another in call order. */
@@ -150,6 +152,9 @@ export const cancelPushRegistration = async (): Promise<void> => {
 	]);
 	clearTimeout(timer);
 };
+
+/** True while a registration is running. */
+export const isRegistering = (): boolean => current !== null;
 
 export const registerForPush = (
 	client: CoderClient,
@@ -209,7 +214,9 @@ const registerOnce = async (
 		// server moves a token to whoever registers it last, so a late POST
 		// from a session that ended must not land after the next session's
 		// POST. Other deployments have their own rows and do not wait.
-		const device = await serialPost(await deploymentKey(client), async () => {
+		const key = await deploymentKey(client);
+		if (!key) return { status: "unavailable" };
+		const device = await serialPost(key, async () => {
 			if (cancelled()) return null;
 			return client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", { body });
 		});
