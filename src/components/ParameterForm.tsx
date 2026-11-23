@@ -3,6 +3,7 @@ import { StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { colors, space } from "@/theme";
 import {
 	type FormParameter,
+	goTrue,
 	isListParameter,
 	isMultiSelect,
 	type ParameterValues,
@@ -37,9 +38,10 @@ function Field({
 	if (isBool) {
 		control = (
 			<View style={styles.switchRow}>
-				<Text style={styles.switchLabel}>{value === "true" ? "On" : "Off"}</Text>
+				{/* Go's true values (1, t, TRUE, ...) show On; a change sends "true" or "false". */}
+				<Text style={styles.switchLabel}>{goTrue(value) ? "On" : "Off"}</Text>
 				<Switch
-					value={value === "true"}
+					value={goTrue(value)}
 					onValueChange={(on) => onChange(on ? "true" : "false")}
 					disabled={locked}
 					accessibilityLabel={label}

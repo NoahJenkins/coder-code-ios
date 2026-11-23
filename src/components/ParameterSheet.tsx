@@ -131,6 +131,8 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 				versionId,
 				baseline,
 				JSON.parse(inputs) as ParameterValues,
+				"start",
+				request.parameters,
 			),
 		placeholderData: keepPreviousData,
 	});

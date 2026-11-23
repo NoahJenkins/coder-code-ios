@@ -357,6 +357,13 @@ export const simulateBuild = async (
 	previous: ParameterValues,
 	buildValues: ParameterValues,
 	transition: "start" | "stop" = "start",
+	/**
+	 * The version's import-time parameters (/rich-parameters). coderd's
+	 * static preview (versions imported before dynamic previews) drops a
+	 * validation block that has only min or max; the provider still
+	 * applies it, so those bounds are checked from here.
+	 */
+	importRules: readonly TemplateVersionParameter[] = [],
 ): Promise<BuildSimulation> => {
 	const prev = new Map(Object.entries(previous));
 	const build = new Map(Object.entries(buildValues));
@@ -390,16 +397,46 @@ export const simulateBuild = async (
 			errors.set(p.name, "It cannot change after the workspace was created.");
 		} else if (before !== undefined && p.value.valid && monotonicError(p, rendered, before)) {
 			errors.set(p.name, monotonicError(p, rendered, before) as string);
-		} else if (p.required && rendered === "") {
+		} else if (p.required && rendered === "" && !inputs.has(p.name)) {
 			// A static preview (a version imported before dynamic previews)
-			// can report a required field as empty without a diagnostic.
+			// can report a required field as empty without a diagnostic. An
+			// explicit "" (an option such as "Disabled") is a real value.
 			errors.set(p.name, "Required.");
 		} else {
 			// coderd stores the value as supplied (not normalized), and the
 			// provider checks those bytes when it provisions.
 			const kept = stored.get(p.name);
-			const provider = kept === undefined ? null : providerCheck(previewToParameter(p), kept, before);
+			const form = previewToParameter(p);
+			const rule = (p.validations ?? []).length === 0 ? importRules.find((r) => r.name === p.name) : undefined;
+			const provider =
+				kept === undefined
+					? null
+					: (providerCheck(form, kept, before) ??
+						(rule && (rule.validation_min !== undefined || rule.validation_max !== undefined)
+							? providerCheck(
+									{
+										...rule,
+										options: [],
+										validation_regex: undefined,
+										validation_monotonic: undefined,
+										has_validation: true,
+									},
+									kept,
+									before,
+								)
+							: null));
 			if (provider) errors.set(p.name, provider);
+			else if (
+				kept !== undefined &&
+				kept !== rendered &&
+				form.validation_regex &&
+				re2Match(form.validation_regex, kept) === null
+			) {
+				// The preview changed the text (it normalizes it) and the app
+				// cannot run this rule on the stored bytes, which the provider
+				// checks: ask for the value again, so it is stored as checked.
+				errors.set(p.name, "Enter this value again: the app cannot check it against the template's rule as stored.");
+			}
 		}
 	}
 	const topErrors = errorText(final.diagnostics);
@@ -627,7 +664,11 @@ const monotonicMessage = (rule: string | null | undefined, value: bigint, previo
 	return null;
 };
 
-const GO_BOOLS = new Set(["1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"]);
+const GO_TRUE = new Set(["1", "t", "T", "TRUE", "true", "True"]);
+const GO_BOOLS = new Set([...GO_TRUE, "0", "f", "F", "FALSE", "false", "False"]);
+
+/** Go's strconv.ParseBool result for display: true only for its true values. */
+export const goTrue = (value: string): boolean => GO_TRUE.has(value);
 
 /**
  * The Terraform provider's check of a value it gets at provisioning
@@ -746,7 +787,9 @@ export const toBuildParameters = (
 ): WorkspaceBuildParameter[] =>
 	params.map((p) => {
 		const value = valueOf(values, p.name) ?? "";
-		return { name: p.name, value: value === "" && !p.required ? (p.default_value ?? "") : value };
+		// An option whose value is "" (for example "Disabled") is a choice.
+		const cleared = value === "" && !p.required && p.options.length === 0;
+		return { name: p.name, value: cleared ? (p.default_value ?? "") : value };
 	});
 
 /**

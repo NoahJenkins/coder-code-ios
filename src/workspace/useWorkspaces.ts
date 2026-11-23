@@ -482,7 +482,7 @@ export const useWorkspaceActions = () => {
 				let ask: TemplateVersionParameter[];
 				let failed: boolean;
 				if (isDynamic(at)) {
-					const sim = await simulateBuild(evaluate, targetVersion, baseline, draft);
+					const sim = await simulateBuild(evaluate, targetVersion, baseline, draft, "start", parameters);
 					ask = sim.parameters.filter((p) => hasValue(sim.errors, p.name)).map(previewToParameter);
 					failed = sim.failed || lostEdits(sim, baseline, draft).length > 0;
 				} else {

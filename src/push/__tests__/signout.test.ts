@@ -304,25 +304,56 @@ describe("sign-out and push registration", () => {
 		);
 	});
 
-	it("falls back to the ordered DELETE on a replica without the route", async () => {
+	it("keeps a generation delete pending on a replica without the route", async () => {
 		mockStore.set("coder.push.device.v1", "row-old");
 		mockStore.set("coder.push.device-generation.v1", "3");
 		const deletes: string[] = [];
 		const client = fakeClient(
 			(method, path) => {
 				deletes.push(path);
-				return path.includes("/registrations/")
-					? Promise.reject(new ApiError(404, "Route not found."))
-					: Promise.resolve(undefined);
+				return Promise.reject(new ApiError(404, "Route not found."));
 			},
 			"https://old-replica.example.com",
 		);
 		await push.unregisterPush(client);
-		expect(deletes).toEqual([
-			"/api/v2/users/me/push-devices/row-old/registrations/3",
-			"/api/v2/users/me/push-devices/row-old",
-		]);
-		expect(mockStore.get("coder.push.device.v1")).toBeUndefined();
+		// No unordered, unconditional DELETE: it could remove a newer
+		// registration. The saved ID stays for a pending delete.
+		expect(deletes).toEqual(["/api/v2/users/me/push-devices/row-old/registrations/3"]);
+		expect(mockStore.get("coder.push.device.v1")).toBe("row-old");
+	});
+
+	it("deletes a registration that finishes while sign-out deletes the saved one", async () => {
+		mockStore.set("coder.push.device.v1", "row-h");
+		mockStore.set("coder.push.device-generation.v1", "4");
+		let finishPost: (v: unknown) => void = () => undefined;
+		let finishDelete: (v: unknown) => void = () => undefined;
+		const deletes: string[] = [];
+		const client = fakeClient(
+			(method, path) => {
+				if (method === "POST") return new Promise((resolve) => (finishPost = resolve));
+				deletes.push(path);
+				if (path.endsWith("/4")) return new Promise((resolve) => (finishDelete = resolve));
+				return Promise.resolve(undefined);
+			},
+			"https://handoff.example.com",
+		);
+		void push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 0));
+		// The registration is cancelled; its POST is still running.
+		void push.cancelPushRegistration();
+		const signOut = push.unregisterPush(client);
+		await new Promise((r) => setTimeout(r, 0));
+		// The POST finishes during the cleanup, then the saved delete.
+		finishPost({ id: "row-h", generation: 5 });
+		await new Promise((r) => setTimeout(r, 10));
+		finishDelete(undefined);
+		await signOut;
+		expect(deletes).toEqual(
+			expect.arrayContaining([
+				"/api/v2/users/me/push-devices/row-h/registrations/4",
+				"/api/v2/users/me/push-devices/row-h/registrations/5",
+			]),
+		);
 	});
 
 	it("lets a registration go ahead of a stalled conditional retry", async () => {

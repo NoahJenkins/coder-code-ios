@@ -162,8 +162,11 @@ const serialDelete = async (client: CoderClient, deviceId: string, generation?: 
 			return true;
 		} catch (err) {
 			// A replica without the route (during a rolling upgrade) answers
-			// "Route not found": fall back to the ordered DELETE below.
-			if (!(err instanceof ApiError && err.status === 404 && err.message === "Route not found.")) throw err;
+			// "Route not found". An unconditional DELETE could remove a newer
+			// registration that lands first, so keep this one pending until a
+			// replica with the route answers.
+			if (err instanceof ApiError && err.status === 404 && err.message === "Route not found.") return false;
+			throw err;
 		}
 	}
 	const key = await deploymentKey(client);
@@ -303,6 +306,12 @@ const registerOnce = async (
 				const pending = await readPending();
 				if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
 			}).catch(() => undefined);
+			// A sign-out of this deployment still running (with a session that
+			// can authenticate) deletes it now, within its time limit.
+			if (cleanup && cleanup.baseURL === client.baseURL) {
+				const { client: live } = cleanup;
+				cleanup.tasks.push(retryPendingDeletes(live, live.baseURL).catch(() => undefined));
+			}
 			return { status: "unavailable" };
 		}
 		await SecureStore.setItemAsync(DEVICE_KEY, device.id);
@@ -321,32 +330,48 @@ const registerOnce = async (
  * server cannot be reached, `forgetPushOnDevice` keeps a record so the next
  * sign-in to that deployment retries the delete.
  */
+/**
+ * The sign-out cleanup running now. A registration that finishes during it
+ * (its POST outlived the cancellation wait) adds the delete of its own row,
+ * so that row goes while the session can still authenticate.
+ */
+let cleanup: { baseURL: string; client: CoderClient; tasks: Promise<unknown>[] } | null = null;
+
 export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
 	const generation = await savedGeneration();
+	let deleted = false;
 	const deleteSaved = id
 		? (async () => {
 				try {
-					return await serialDelete(client, id, generation);
+					deleted = await serialDelete(client, id, generation);
 				} catch (err) {
 					// Already gone counts as done.
-					return err instanceof ApiError && err.status === 404;
+					deleted = err instanceof ApiError && err.status === 404;
 				}
 			})()
-		: Promise.resolve(false);
+		: Promise.resolve();
 	// A registration that finished while sign-out waited for it queued its
-	// own row (with its generation): delete it now, while this session can
-	// still authenticate.
+	// own row (with its generation): delete it now too.
 	const pending = retryPendingDeletes(client, client.baseURL).catch(() => undefined);
+	const own = { baseURL: client.baseURL, client, tasks: [deleteSaved, pending] as Promise<unknown>[] };
+	cleanup = own;
 	let timer: ReturnType<typeof setTimeout> | undefined;
-	const slow = new Promise<false>((resolve) => {
-		timer = setTimeout(() => resolve(false), DELETE_WAIT_MS);
+	const slow = new Promise<"slow">((resolve) => {
+		timer = setTimeout(() => resolve("slow"), DELETE_WAIT_MS);
 	});
-	const [done] = await Promise.race([Promise.all([deleteSaved, pending]), slow.then(() => [false] as const)]);
+	// Wait for every task, including ones added meanwhile, within the limit.
+	let waited = 0;
+	while (waited < own.tasks.length) {
+		const batch = own.tasks.slice(waited);
+		waited = own.tasks.length;
+		if ((await Promise.race([Promise.all(batch).then(() => "done" as const), slow])) === "slow") break;
+	}
 	clearTimeout(timer);
+	if (cleanup === own) cleanup = null;
 	// Not done in time (or not sent): the saved ID stays, so sign-out keeps
 	// a pending delete. A DELETE that finishes later changes nothing here.
-	if (id && done) await clearDeviceId(id);
+	if (id && deleted) await clearDeviceId(id);
 };
 
 /**

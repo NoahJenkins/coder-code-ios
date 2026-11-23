@@ -616,3 +616,58 @@ describe("Go value rules", () => {
 		expect(simulateClassicBuild(params, { label: "ok" }, {}).errors.label).toBeUndefined();
 	});
 });
+
+describe("round-13 rules", () => {
+	const { simulateBuild, toBuildParameters, goTrue } = jest.requireActual<typeof import("../model")>("../model");
+	const base = {
+		type: "string",
+		form_type: "input",
+		options: [],
+		validations: [],
+		mutable: true,
+		ephemeral: false,
+		default_value: { value: "", valid: false },
+		display_name: "",
+		description: "",
+		icon: "",
+		styling: {},
+		diagnostics: [],
+	};
+	const render = (params: object[]) => jest.fn(async () => ({ id: 0, diagnostics: [], parameters: params })) as never;
+
+	it("accepts an explicit empty value for a required field", async () => {
+		const evaluate = render([{ ...base, name: "proxy", required: true, value: { value: "", valid: true } }]);
+		expect((await simulateBuild(evaluate, "v", {}, { proxy: "" })).errors.proxy).toBeUndefined();
+		expect((await simulateBuild(evaluate, "v", {}, {})).errors.proxy).toBe("Required.");
+	});
+
+	it("applies import-time min and max that a static preview dropped", async () => {
+		const evaluate = render([{ ...base, name: "cpu", type: "number", required: false, value: { value: "2", valid: true } }]);
+		const rules = [param({ name: "cpu", type: "number", validation_min: 4 })];
+		const sim = await simulateBuild(evaluate, "v", { cpu: "2" }, {}, "start", rules);
+		expect(sim.errors.cpu).toBe("Use 4 or more.");
+	});
+
+	it("asks again for stored text the preview changed when its rule cannot run here", async () => {
+		const evaluate = render([
+			{
+				...base,
+				name: "label",
+				required: false,
+				value: { value: "Café", valid: true },
+				validations: [{ validation_regex: "(?i)^\\p{L}+$", validation_error: "Letters." }],
+			},
+		]);
+		const sim = await simulateBuild(evaluate, "v", { label: "Café" }, {});
+		expect(sim.errors.label).toMatch(/Enter this value again/);
+	});
+
+	it("keeps an empty option value and Go's true values", () => {
+		const options = [{ name: "Disabled", value: "", description: "", icon: "" }];
+		expect(toBuildParameters([param({ name: "mode", default_value: "on", options })], { mode: "" })).toEqual([
+			{ name: "mode", value: "" },
+		]);
+		expect(["1", "t", "TRUE", "True", "true"].every(goTrue)).toBe(true);
+		expect(goTrue("false")).toBe(false);
+	});
+});
