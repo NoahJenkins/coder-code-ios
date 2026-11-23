@@ -378,11 +378,21 @@ export const validateParameter = (
 };
 
 /**
+ * RE2 syntax that JavaScript reads differently or not at all: \A, \z, \Z,
+ * \Q...\E, \C, POSIX classes such as [[:alpha:]], (?P<name>...), and flags
+ * anywhere but the start. A local check of such a pattern could reject a
+ * value that coderd accepts, so the app leaves it to the server.
+ */
+const RE2_ONLY = /\\[AzZQEC]|\[\[:|\(\?P<|.\(\?[imsU-]+[):]/;
+
+/**
  * Compiles a Go (RE2) pattern as a JavaScript RegExp, or returns null. Go
  * writes flags inline at the start, such as "(?i)^eu$"; JavaScript needs them
- * as flags. Returns null for a pattern JavaScript cannot compile.
+ * as flags. Returns null when JavaScript cannot compile the pattern or would
+ * read it differently; the server still checks the value.
  */
 export const goRegExp = (pattern: string): RegExp | null => {
+	if (RE2_ONLY.test(pattern)) return null;
 	const inline = /^\(\?([imsU]+)\)/.exec(pattern);
 	let source = pattern;
 	let flags = "";

@@ -365,3 +365,15 @@ describe("Go regular expressions", () => {
 		expect(check(param({ validation_regex: "(?i)^eu$" }), "Eu")).toBeNull();
 	});
 });
+
+describe("RE2-only patterns", () => {
+	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
+	it("leaves patterns JavaScript reads differently to the server", () => {
+		for (const pattern of ["(?i)\\Aeu\\z", "^[[:alpha:]]+$", "(?P<x>a)", "a(?i)b", "\\Qa.b\\E"]) {
+			expect(goRegExp(pattern)).toBeNull();
+		}
+		// Go accepts "EU" for (?i)\Aeu\z; the app must not reject it.
+		expect(check(param({ validation_regex: "(?i)\\Aeu\\z" }), "EU")).toBeNull();
+		expect(goRegExp("^[a-z]+$")?.test("abc")).toBe(true);
+	});
+});

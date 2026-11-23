@@ -29,6 +29,7 @@ import {
 	blockedParameters,
 	isOlderWorkspace,
 	isTransitioning,
+	type ParameterValues,
 	parametersToAsk,
 	startVersionId,
 	type WorkspaceAction,
@@ -208,17 +209,39 @@ export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean
 };
 
 /**
- * The parameter names a rejected build names: the field errors, or, from
- * classic coderd, the name in its message ("Unable to validate parameter
- * \"region\"") and detail ("Parameter \"region\" is not mutable ...").
+ * Reads a Go %q-quoted string body; returns it as is if it cannot. Go's
+ * escapes are JSON's plus \xHH, \UHHHHHHHH, \a, and \v.
+ */
+const unquoteGo = (inner: string): string => {
+	try {
+		const json = inner.replace(/\\(x[0-9a-fA-F]{2}|U[0-9a-fA-F]{8}|a|v|\\)/g, (all, esc: string) => {
+			if (esc === "\\") return all;
+			if (esc === "a") return "\\u0007";
+			if (esc === "v") return "\\u000b";
+			const code = Number.parseInt(esc.slice(1), 16);
+			return JSON.stringify(String.fromCodePoint(code)).slice(1, -1);
+		});
+		return JSON.parse(`"${json}"`) as string;
+	} catch {
+		return inner;
+	}
+};
+
+/**
+ * The parameters a rejected build names. Field errors come first. Without
+ * them, classic coderd's two known formats: the message "Unable to validate
+ * parameter %q" and the detail "Parameter %q is not mutable ...". Other
+ * text is ignored, so a name mentioned in free-form detail does not count.
  */
 export const rejectedParameterNames = (err: ApiError): string[] => {
 	const fields = err.validations.map((v) => v.field).filter(Boolean);
 	if (fields.length > 0) return fields;
 	const found = new Set<string>();
-	for (const text of [err.message, err.detail ?? ""]) {
-		for (const m of text.matchAll(/parameter "([^"]+)"/gi)) found.add(m[1]);
-	}
+	const quoted = '"((?:[^"\\\\]|\\\\.)*)"';
+	const canonical = new RegExp(`^Unable to validate parameter ${quoted}`).exec(err.message);
+	if (canonical) found.add(unquoteGo(canonical[1]));
+	const immutable = new RegExp(`Parameter ${quoted} is not mutable`).exec(err.detail ?? "");
+	if (immutable) found.add(unquoteGo(immutable[1]));
 	return [...found];
 };
 
@@ -291,6 +314,14 @@ export interface ParameterRequest {
 	/** The parameters to show in the form. */
 	ask: TemplateVersionParameter[];
 	previous: WorkspaceBuildParameter[];
+	/**
+	 * The template uses dynamic parameters. The form then evaluates the
+	 * template on the server with the stored values and the edits, and uses
+	 * its fields, masking, and errors; rules can depend on other values.
+	 */
+	dynamic: boolean;
+	/** Values the user already entered, carried into a reopened form. */
+	draft?: ParameterValues;
 }
 
 export type PendingAction = WorkspaceAction | "cancel" | "delete" | null;
@@ -352,7 +383,12 @@ export const useWorkspaceActions = () => {
 				getRichParameters(client, targetVersion),
 				getBuildParameters(client, now.latest_build.id),
 			]);
-			const openForm = (at: Workspace, atPrevious: WorkspaceBuildParameter[], ask: TemplateVersionParameter[]) =>
+			const openForm = (
+				at: Workspace,
+				atPrevious: WorkspaceBuildParameter[],
+				ask: TemplateVersionParameter[],
+				draft?: ParameterValues,
+			) =>
 				setParameterRequest({
 					workspace: at,
 					buildId: at.latest_build.id,
@@ -360,6 +396,8 @@ export const useWorkspaceActions = () => {
 					parameters,
 					ask,
 					previous: atPrevious,
+					dynamic: !at.template_use_classic_parameter_flow,
+					draft,
 				});
 			const names = (blocked: readonly { name: string; display_name?: string }[]) =>
 				blocked.map((p) => `"${p.display_name || p.name}"`).join(", ");
@@ -374,18 +412,18 @@ export const useWorkspaceActions = () => {
 				);
 			};
 			// The same case for a dynamic template: a rule can depend on other
-			// values, so keep the form open with every editable field (the
-			// blocked ones show locked) and let the user change related values.
+			// values, so keep the form open. It evaluates the template on the
+			// server and shows every editable field; the blocked ones show
+			// locked. The flow comes from the snapshot `at`, the latest read.
 			const handleBlocked = (
 				at: Workspace,
 				atPrevious: WorkspaceBuildParameter[],
 				ask: TemplateVersionParameter[],
 				blocked: TemplateVersionParameter[],
+				draft?: ParameterValues,
 			): Error => {
-				if (now.template_use_classic_parameter_flow) return explainBlocked(blocked);
-				const editable = parameters.filter((p) => p.mutable && !p.ephemeral);
-				const fields = [...ask, ...editable.filter((p) => !ask.some((a) => a.name === p.name))];
-				openForm(at, atPrevious, fields);
+				if (at.template_use_classic_parameter_flow) return explainBlocked(blocked);
+				openForm(at, atPrevious, ask, draft);
 				return new Error(
 					`The new template version does not accept the current value of ${names(blocked)}, which cannot change after creation. Its rules can depend on other values: change them and try again, or ask a template admin.`,
 				);
@@ -477,19 +515,26 @@ export const useWorkspaceActions = () => {
 							`${prefix}The new version did not accept the parameters, and the current values did not load. Tap Update to try again.`,
 						);
 					}
-					// Field errors name the parameters. Classic coderd names the
-					// parameter only in its message; without either, offer every
-					// changeable parameter.
+					// Field errors name the parameters. Classic coderd names one
+					// parameter per rejection in its message, so keep the fields
+					// the user already corrected (with their values) and add the
+					// newly rejected one; retries then converge instead of
+					// alternating. Without any name, offer every changeable field.
 					const rejected = rejectedParameterNames(err);
+					const submitted = values ?? [];
+					const draft: ParameterValues = Object.fromEntries(submitted.map((v) => [v.name, v.value]));
+					const names = [...new Set([...rejected, ...submitted.map((v) => v.name)])];
 					const ask =
-						rejected.length > 0
-							? parametersToAsk(parameters, afterPrevious, rejected)
+						names.length > 0
+							? parametersToAsk(parameters, afterPrevious, names)
 							: parameters.filter((p) => p.mutable && !p.ephemeral);
-					const blocked = blockedParameters(ask, afterPrevious);
+					// Only a rejected (or now invalid) value blocks; an unchanged
+					// immutable field the user submitted shows locked.
+					const blocked = blockedParameters(parametersToAsk(parameters, afterPrevious, rejected), afterPrevious);
 					if (blocked.length > 0) {
-						throw new Error(prefix + handleBlocked(after, afterPrevious, ask, blocked).message);
+						throw new Error(prefix + handleBlocked(after, afterPrevious, ask, blocked, draft).message);
 					}
-					openForm(after, afterPrevious, ask);
+					openForm(after, afterPrevious, ask, draft);
 					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
 				}
 				if (prefix && err instanceof Error) throw new Error(prefix + err.message);

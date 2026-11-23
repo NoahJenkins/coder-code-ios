@@ -22,6 +22,30 @@ describe("rejectedParameterNames", () => {
 		expect(rejectedParameterNames(err)).toEqual(["region", "zone"]);
 	});
 
+	it("decodes Go quoting, so a name with a quote is whole", () => {
+		const err = new ApiError(400, 'Unable to validate parameter "say \\"hi\\" \\\\ ok"', "value too long");
+		expect(rejectedParameterNames(err)).toEqual(['say "hi" \\ ok']);
+	});
+
+	it("decodes Go-only escapes", () => {
+		const err = new ApiError(400, 'Unable to validate parameter "a\\x01b\\U0001F600"');
+		expect(rejectedParameterNames(err)).toEqual(["a\u0001b\u{1F600}"]);
+	});
+
+	it("ignores names in free-form detail text", () => {
+		const err = new ApiError(
+			400,
+			'Unable to validate parameter "region"',
+			'region must match the parameter "zone" from the template',
+		);
+		expect(rejectedParameterNames(err)).toEqual(["region"]);
+	});
+
+	it("ignores a parameter mentioned in another message", () => {
+		const err = new ApiError(400, 'Template does not use parameter "region"');
+		expect(rejectedParameterNames(err)).toEqual([]);
+	});
+
 	it("returns nothing when no parameter is named", () => {
 		expect(rejectedParameterNames(new ApiError(400, "Template version is archived"))).toEqual([]);
 	});

@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
 	ActivityIndicator,
 	KeyboardAvoidingView,
@@ -24,6 +24,7 @@ import {
 } from "@/api/workspaces";
 import { useClient, useSession } from "@/auth/session";
 import { useSplit } from "@/layout/split";
+import { useDebounced } from "@/lib/useDebounced";
 import { colors, space } from "@/theme";
 import {
 	defaultWorkspaceName,
@@ -70,16 +71,6 @@ function TemplateStep({ onPick }: { onPick: (t: Template) => void }) {
 			))}
 		</>
 	);
-}
-
-/** The value, after it has stayed the same for `ms`. */
-function useDebounced<T>(value: T, ms: number): T {
-	const [settled, setSettled] = useState(value);
-	useEffect(() => {
-		const timer = setTimeout(() => setSettled(value), ms);
-		return () => clearTimeout(timer);
-	}, [value, ms]);
-	return settled;
 }
 
 function DetailsStep({
