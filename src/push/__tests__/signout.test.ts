@@ -209,5 +209,43 @@ describe("sign-out and push registration", () => {
 		expect((await push.registerForPush(client)).status).toBe("unavailable");
 		expect(apiCalls(client)).toHaveLength(0);
 	});
+
+	it("shares one sign-out wait between two cancel calls", async () => {
+		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
+		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(() => new Promise(() => undefined));
+		void push.registerForPush(fakeClient(async () => ({ id: "never" }), "https://stuck.example.com"));
+		await new Promise((r) => setTimeout(r, 0));
+
+		const started = Date.now();
+		// The sidebar cancels, then the session's sign-out cancels again.
+		const first = push.cancelPushRegistration();
+		const second = push.cancelPushRegistration();
+		await Promise.all([first, second]);
+		// One 3 s wait, not two.
+		expect(Date.now() - started).toBeLessThan(4_500);
+	}, 10_000);
+
+	it("reads the deployment ID again for each session", async () => {
+		const first = fakeClient(async () => ({ id: "row-1" }), "https://reused.example.com", "deployment-old");
+		const second = fakeClient(async () => ({ id: "row-2" }), "https://reused.example.com", "deployment-new");
+		await push.registerForPush(first);
+		await push.registerForPush(second);
+		const buildInfoCalls = (c: CoderClient) =>
+			(c.request as jest.Mock).mock.calls.filter((call) => call[1] === "/api/v2/buildinfo");
+		expect(buildInfoCalls(first)).toHaveLength(1);
+		expect(buildInfoCalls(second)).toHaveLength(1);
+	});
+
+	it("does not touch the permission flow for an ended session", async () => {
+		const Notifications = jest.requireMock<typeof import("expo-notifications")>("expo-notifications");
+		const startGeneration = push.pushGeneration();
+		await push.cancelPushRegistration();
+		(Notifications.getPermissionsAsync as jest.Mock).mockClear();
+		(Notifications.requestPermissionsAsync as jest.Mock).mockClear();
+		const result = await push.registerForPush(fakeClient(async () => ({ id: "x" })), () => false, startGeneration);
+		expect(result.status).toBe("unavailable");
+		expect(Notifications.getPermissionsAsync).not.toHaveBeenCalled();
+		expect(Notifications.requestPermissionsAsync).not.toHaveBeenCalled();
+	});
 });
 

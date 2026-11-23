@@ -84,7 +84,12 @@ const apnsEnvironment = async (): Promise<"sandbox" | "production"> => {
  * waits for it before it cleans up, so a registration cannot finish (and
  * save a device row) after the cleanup ran.
  */
-let current: { cancelled: boolean; done: Promise<unknown> } | null = null;
+interface RunningRegistration {
+	cancelled: boolean;
+	done: Promise<unknown>;
+	cancelWait?: Promise<void>;
+}
+let current: RunningRegistration | null = null;
 
 /**
  * Increments at every sign-out. A registration started under an older
@@ -107,14 +112,16 @@ export const pushGeneration = (): number => generation;
  * registration waits for a later attempt instead of using a different key,
  * which could put two sessions' POSTs in different orders.
  */
-const deploymentIds = new Map<string, string>();
+// Cached per API client, which is per session: a URL can point at another
+// deployment in a later session, so every session reads the ID again.
+const deploymentIds = new WeakMap<CoderClient, string>();
 const deploymentKey = async (client: CoderClient): Promise<string | null> => {
-	const known = deploymentIds.get(client.baseURL);
+	const known = deploymentIds.get(client);
 	if (known) return known;
 	try {
 		const info = await client.request<{ deployment_id?: string }>("GET", "/api/v2/buildinfo");
 		if (info?.deployment_id) {
-			deploymentIds.set(client.baseURL, info.deployment_id);
+			deploymentIds.set(client, info.deployment_id);
 			return info.deployment_id;
 		}
 	} catch {
@@ -138,19 +145,24 @@ const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => 
  */
 const CANCEL_WAIT_MS = 3_000;
 
-export const cancelPushRegistration = async (): Promise<void> => {
+export const cancelPushRegistration = (): Promise<void> => {
 	generation++;
 	const running = current;
-	if (!running) return;
+	if (!running) return Promise.resolve();
 	running.cancelled = true;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	await Promise.race([
-		running.done.catch(() => undefined),
-		new Promise((resolve) => {
-			timer = setTimeout(resolve, CANCEL_WAIT_MS);
-		}),
-	]);
-	clearTimeout(timer);
+	// One wait per registration: sign-out can call this twice (the sidebar,
+	// then the session), and the second call shares the first wait.
+	running.cancelWait ??= (async () => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		await Promise.race([
+			running.done.catch(() => undefined),
+			new Promise((resolve) => {
+				timer = setTimeout(resolve, CANCEL_WAIT_MS);
+			}),
+		]);
+		clearTimeout(timer);
+	})();
+	return running.cancelWait;
 };
 
 export const registerForPush = (
@@ -160,7 +172,7 @@ export const registerForPush = (
 	/** The session's generation (`pushGeneration()` when it started). */
 	startGeneration: number = generation,
 ): Promise<PushRegistration> => {
-	const run: { cancelled: boolean; done: Promise<unknown> } = { cancelled: false, done: Promise.resolve() };
+	const run: RunningRegistration = { cancelled: false, done: Promise.resolve() };
 	const isCancelled = () => run.cancelled || cancelled() || startGeneration !== generation;
 	const done = registerOnce(client, isCancelled).finally(() => {
 		if (current === run) current = null;
@@ -174,8 +186,11 @@ const registerOnce = async (
 	client: CoderClient,
 	cancelled: () => boolean,
 ): Promise<PushRegistration> => {
+	// An ended session must not even show the permission prompt.
+	if (cancelled()) return { status: "unavailable" };
 	let permission = await Notifications.getPermissionsAsync();
 	if (permission.status !== "granted" && permission.canAskAgain) {
+		if (cancelled()) return { status: "unavailable" };
 		permission = await Notifications.requestPermissionsAsync({
 			ios: { allowAlert: true, allowBadge: false, allowSound: true },
 		});

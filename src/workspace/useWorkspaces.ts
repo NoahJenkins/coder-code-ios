@@ -32,6 +32,7 @@ import {
 	parametersToAsk,
 	startVersionId,
 	type WorkspaceAction,
+	workspaceAbilities,
 } from "./model";
 
 export const workspacesQueryKey = ["workspaces", "me"] as const;
@@ -390,6 +391,14 @@ export const useWorkspaceActions = () => {
 				);
 			};
 
+			// A tap on Update belongs to the build on screen. If another build
+			// ran since, do nothing and let the user look again.
+			if (
+				!values &&
+				(now.latest_build.id !== ws.latest_build.id || now.latest_build.status !== ws.latest_build.status)
+			) {
+				throw new Error("The workspace changed since you looked at it. Check it, then try again.");
+			}
 			// Values from a form belong to the build it was opened with. If
 			// another build ran since, show the form again with fresh values.
 			if (values && basedOnBuildId !== now.latest_build.id) {
@@ -500,6 +509,20 @@ export const useWorkspaceActions = () => {
 				const current = ["start", "stop", "restart", "retry", "delete"].includes(action)
 					? await assertUnchanged(client, ws)
 					: ws;
+				// The action must still be offered for that state. For example a
+				// template promotion can make Restart start a newer version when
+				// the template requires the active one; Restart is then gone and
+				// Update is offered instead.
+				const abilities = workspaceAbilities(current);
+				const allowed =
+					action === "delete"
+						? abilities.canDelete
+						: action === "start" || action === "stop" || action === "restart" || action === "retry"
+							? abilities.actions.includes(action)
+							: true;
+				if (!allowed) {
+					throw new Error("That action is no longer available for this workspace. Check it, then try again.");
+				}
 				switch (action) {
 					case "start":
 						await createWorkspaceBuild(client, ws.id, {
