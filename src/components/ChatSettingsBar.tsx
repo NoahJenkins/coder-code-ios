@@ -72,16 +72,28 @@ function OptionPill({
 }
 
 /** A switch-like pill, for plan mode. */
-function TogglePill({ label, on, onChange }: { label: string; on: boolean; onChange: (on: boolean) => void }) {
+function TogglePill({
+	label,
+	on,
+	busy,
+	onChange,
+}: {
+	label: string;
+	on: boolean;
+	busy?: boolean;
+	onChange: (on: boolean) => void;
+}) {
 	return (
 		<Pressable
 			onPress={() => onChange(!on)}
+			disabled={busy}
 			style={({ pressed }) => [styles.pill, on && styles.pillOn, pressed && styles.pressed]}
 			accessibilityRole="switch"
-			accessibilityState={{ checked: on }}
+			accessibilityState={{ checked: on, busy }}
 			accessibilityLabel={label}
 		>
 			<Text style={[styles.pillValue, on && styles.pillValueOn]}>{label}</Text>
+			{busy ? <ActivityIndicator size="small" color={on ? "white" : undefined} /> : null}
 		</Pressable>
 	);
 }
@@ -145,7 +157,12 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 					onSelect={settings.setEffort}
 				/>
 			) : null}
-			<TogglePill label="Plan mode" on={settings.planMode} onChange={(on) => void settings.setPlanMode(on)} />
+			<TogglePill
+				label="Plan mode"
+				on={settings.planMode}
+				busy={settings.planModePending}
+				onChange={(on) => void settings.setPlanMode(on)}
+			/>
 		</>,
 	);
 }

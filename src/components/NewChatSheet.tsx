@@ -119,8 +119,10 @@ export function NewChatSheet({
 				...(harness
 					? {}
 					: {
-							model_config_id: model?.id,
-							reasoning_effort: effort,
+							// Only what the user picked: otherwise coderd applies the
+							// user's personal default model and effort, when set.
+							model_config_id: modelId ? model?.id : undefined,
+							reasoning_effort: modelId || effortChoice ? effort : undefined,
 							plan_mode: planMode ? ("plan" as const) : undefined,
 						}),
 			});
