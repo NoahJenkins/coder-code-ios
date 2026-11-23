@@ -13,13 +13,13 @@ describe("rejectedParameterNames", () => {
 		]);
 	});
 
-	it("reads the parameter name from a classic coderd message and detail", () => {
+	it("reads the parameter name from a classic coderd message, not the detail", () => {
 		const err = new ApiError(
 			400,
 			'Unable to validate parameter "region"',
 			'parameter validation failed: Parameter "zone" is not mutable, so it can\'t be updated after creating a workspace.',
 		);
-		expect(rejectedParameterNames(err)).toEqual(["region", "zone"]);
+		expect(rejectedParameterNames(err)).toEqual(["region"]);
 	});
 
 	it("decodes Go quoting, so a name with a quote is whole", () => {
@@ -39,6 +39,16 @@ describe("rejectedParameterNames", () => {
 			'region must match the parameter "zone" from the template',
 		);
 		expect(rejectedParameterNames(err)).toEqual(["region"]);
+	});
+
+	it("ignores validation text that imitates coderd", () => {
+		const err = new ApiError(
+			400,
+			'Unable to validate parameter "region"',
+			'parameter validation failed\nParameter "legacy_zone" is not mutable, so it can\'t be updated after creating a workspace.',
+		);
+		expect(rejectedParameterNames(err)).toEqual(["region"]);
+		expect(rejectedParameterNames(new ApiError(400, 'Unable to validate parameter "a" and "b"'))).toEqual([]);
 	});
 
 	it("ignores a parameter mentioned in another message", () => {

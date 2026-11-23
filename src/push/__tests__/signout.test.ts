@@ -217,11 +217,13 @@ describe("sign-out and push registration", () => {
 		await new Promise((r) => setTimeout(r, 0));
 
 		const started = Date.now();
-		// The sidebar cancels, then the session's sign-out cancels again.
-		const first = push.cancelPushRegistration();
-		const second = push.cancelPushRegistration();
-		await Promise.all([first, second]);
-		// One 3 s wait, not two.
+		// The sidebar awaits its cancel, then the session's sign-out cancels
+		// again. The second call reuses the first wait (already over), so the
+		// total is one 3 s wait, not two in a row.
+		await push.cancelPushRegistration();
+		const afterFirst = Date.now();
+		await push.cancelPushRegistration();
+		expect(Date.now() - afterFirst).toBeLessThan(500);
 		expect(Date.now() - started).toBeLessThan(4_500);
 	}, 10_000);
 

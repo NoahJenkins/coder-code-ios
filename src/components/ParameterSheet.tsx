@@ -7,6 +7,7 @@ import { evaluateDynamicParameters } from "@/api/workspaces";
 import { useClient } from "@/auth/session";
 import { useDebounced } from "@/lib/useDebounced";
 import {
+	buildInputs,
 	dropRetiredOptions,
 	initialParameterValues,
 	type ParameterValues,
@@ -30,16 +31,18 @@ type BodyProps = {
 
 const LOCKED_HINT = "Set when the workspace was created. It cannot change.";
 
+/** `busy` shows a spinner (sending or checking); `disabled` only dims it. */
 function SubmitButton({ busy, disabled, onPress }: { busy: boolean; disabled: boolean; onPress: () => void }) {
+	const off = busy || disabled;
 	return (
 		<Pressable
 			onPress={onPress}
-			disabled={busy || disabled}
-			style={({ pressed }) => [styles.primary, (pressed || busy || disabled) && styles.primaryPressed]}
+			disabled={off}
+			style={({ pressed }) => [styles.primary, (pressed || off) && styles.primaryPressed]}
 			accessibilityRole="button"
-			accessibilityState={{ disabled: busy || disabled, busy: busy || disabled }}
+			accessibilityState={{ disabled: off, busy }}
 		>
-			{busy || disabled ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Update workspace</Text>}
+			{busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Update workspace</Text>}
 		</Pressable>
 	);
 }
@@ -98,13 +101,13 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const hasPrevious = new Set(request.previous.map((p) => p.name));
 	const asked = new Set(request.ask.map((p) => p.name));
 	const [edited, setEdited] = useState<ParameterValues>(() => ({ ...request.draft }));
-	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [attempted, setAttempted] = useState(false);
 
-	const chosen: ParameterValues = {
-		...Object.fromEntries(request.previous.map((p) => [p.name, p.value])),
-		...edited,
-	};
+	// The values the build would use: the stored ones (ephemeral parameters
+	// reset to their default, as coderd does), then the user's edits. The
+	// server evaluates these, and the form shows and submits the same.
+	const stored = buildInputs(request.parameters, request.previous);
+	const chosen: ParameterValues = { ...stored, ...edited };
 	const inputs = useDebounced(JSON.stringify(chosen), 300);
 	const evaluated = useQuery({
 		queryKey: ["dynamic-parameters", versionId, workspace.owner_id, inputs],
@@ -114,7 +117,14 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	});
 
 	const parameters = (evaluated.data?.parameters ?? []).map(previewToParameter);
-	const serverErrors = previewErrors(evaluated.data?.parameters ?? []);
+	const masked = new Set(parameters.filter((p) => p.mask_input).map((p) => p.name));
+	// A diagnostic can quote the rejected value; never show it for a secret.
+	const serverErrors = Object.fromEntries(
+		Object.entries(previewErrors(evaluated.data?.parameters ?? [])).map(([n, e]) => [
+			n,
+			masked.has(n) ? "The value is not valid." : e,
+		]),
+	);
 	// Show what the user can change (ephemeral ones too, which start from
 	// their defaults), plus the fixed values the update is about or that the
 	// server rejects; those show locked.
@@ -122,7 +132,10 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 		(p) => p.mutable || !hasPrevious.has(p.name) || asked.has(p.name) || p.name in serverErrors,
 	);
 	const locked = new Set(shown.filter((p) => !p.mutable && hasPrevious.has(p.name)).map((p) => p.name));
-	const base = initialParameterValues(parameters, { previous: request.previous });
+	const editable = shown.filter((p) => !locked.has(p.name));
+	const base = initialParameterValues(parameters, {
+		previous: Object.entries(stored).map(([name, value]) => ({ name, value })),
+	});
 	const values: ParameterValues = { ...base, ...edited };
 
 	// A list value whose option the new version no longer offers cannot be
@@ -137,15 +150,18 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	}
 
 	if (evaluated.isLoading) return <ActivityIndicator style={styles.spinner} />;
+	const retry = (
+		<Pressable onPress={() => void evaluated.refetch()} accessibilityRole="button" hitSlop={8}>
+			<Text style={styles.link}>Try again</Text>
+		</Pressable>
+	);
 	if (!evaluated.data) {
 		return (
 			<View style={[styles.content, styles.retryBox]}>
 				<Text style={styles.error}>
 					The template did not load: {(evaluated.error as Error | null)?.message ?? "no response."}
 				</Text>
-				<Pressable onPress={() => void evaluated.refetch()} accessibilityRole="button" hitSlop={8}>
-					<Text style={styles.link}>Try again</Text>
-				</Pressable>
+				{retry}
 			</View>
 		);
 	}
@@ -153,22 +169,25 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	// Update waits until the server checked the current values. Placeholder
 	// data is the previous inputs' result, so it never counts.
 	const evaluating =
-		inputs !== JSON.stringify(chosen) || evaluated.isFetching || evaluated.isPlaceholderData || !evaluated.isSuccess;
+		!evaluated.isError &&
+		(inputs !== JSON.stringify(chosen) || evaluated.isFetching || evaluated.isPlaceholderData || !evaluated.isSuccess);
 	const evaluationErrors = [
 		...(evaluated.error ? [(evaluated.error as Error).message] : []),
 		...(evaluated.data.diagnostics ?? []).filter((d) => d.severity === "error").map((d) => d.detail || d.summary),
 	];
-	// The form opened because something needs a fix, so show the server's
-	// field errors at once.
+	// The form opened because something needs a fix, so the server's field
+	// errors show at once; they always come from the current evaluation.
+	// Local checks show after the first tap on Update and follow the values.
 	const fieldErrors = Object.fromEntries(Object.entries(serverErrors).filter(([n]) => shown.some((p) => p.name === n)));
-	const editable = shown.filter((p) => !locked.has(p.name));
+	const localErrors = attempted ? validateParameters(editable, values, request.previous) : {};
+	const allErrors = { ...fieldErrors, ...localErrors };
+	const blocked = evaluating || evaluated.isError;
 
 	const submit = () => {
-		if (evaluating) return;
+		if (blocked) return;
 		setAttempted(true);
-		const next = { ...fieldErrors, ...validateParameters(editable, values, request.previous) };
-		setErrors(next);
-		if (evaluationErrors.length > 0 || Object.keys(next).length > 0) return;
+		const errors = { ...fieldErrors, ...validateParameters(editable, values, request.previous) };
+		if (evaluationErrors.length > 0 || Object.keys(errors).length > 0) return;
 		onSubmit(toBuildParameters(editable, values));
 	};
 
@@ -181,21 +200,18 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 			<ParameterForm
 				parameters={shown}
 				values={values}
-				errors={{ ...fieldErrors, ...errors }}
+				errors={allErrors}
 				locked={locked}
 				lockedHint={LOCKED_HINT}
-				onChange={(n, v) => {
-					setEdited((prev) => ({ ...prev, [n]: v }));
-					setErrors((prev) => {
-						const { [n]: _removed, ...rest } = prev;
-						return rest;
-					});
-				}}
+				onChange={(n, v) => setEdited((prev) => ({ ...prev, [n]: v }))}
 			/>
 			{evaluationErrors.length > 0 ? <Text style={styles.error}>{evaluationErrors.join(" ")}</Text> : null}
-			{attempted && Object.keys(errors).length > 0 ? <Text style={styles.error}>Fix the marked fields.</Text> : null}
+			{evaluated.isError ? retry : null}
+			{attempted && Object.keys(allErrors).length > 0 ? (
+				<Text style={styles.error}>Fix the marked fields.</Text>
+			) : null}
 			{error ? <Text style={styles.error}>{error}</Text> : null}
-			<SubmitButton busy={busy} disabled={evaluating} onPress={submit} />
+			<SubmitButton busy={busy || evaluating} disabled={evaluated.isError} onPress={submit} />
 		</ScrollView>
 	);
 }

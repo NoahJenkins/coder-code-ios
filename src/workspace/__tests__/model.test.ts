@@ -369,11 +369,50 @@ describe("Go regular expressions", () => {
 describe("RE2-only patterns", () => {
 	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
 	it("leaves patterns JavaScript reads differently to the server", () => {
-		for (const pattern of ["(?i)\\Aeu\\z", "^[[:alpha:]]+$", "(?P<x>a)", "a(?i)b", "\\Qa.b\\E"]) {
+		for (const pattern of [
+			"(?i)\\Aeu\\z",
+			"^[[:alpha:]]+$",
+			"^[^[:digit:]]+$",
+			"^\\p{Greek}+$",
+			"^\\pL+$",
+			"(?P<x>a)",
+			"a(?i)b",
+			"\\Qa.b\\E",
+			"(?U)a+",
+			"^\\S+$",
+			"[]a]",
+			"a{,3}",
+		]) {
 			expect(goRegExp(pattern)).toBeNull();
 		}
 		// Go accepts "EU" for (?i)\Aeu\z; the app must not reject it.
 		expect(check(param({ validation_regex: "(?i)\\Aeu\\z" }), "EU")).toBeNull();
 		expect(goRegExp("^[a-z]+$")?.test("abc")).toBe(true);
+		// Go accepts these; the app must not reject them.
+		expect(check(param({ validation_regex: "^[^[:digit:]]+$" }), "abc")).toBeNull();
+		expect(check(param({ validation_regex: "^\\p{Greek}+$" }), "α")).toBeNull();
+	});
+
+	it("reads common patterns like RE2", () => {
+		expect(goRegExp("(?i)^[a-z0-9\\-_]{3,10}$")?.test("Ab-_9")).toBe(true);
+		// "." is one code point and excludes only \n.
+		expect(goRegExp("^.{2}$")?.test("😀\r")).toBe(true);
+		expect(goRegExp("^.$")?.test("\n")).toBe(false);
+		expect(goRegExp("(?s)^.$")?.test("\n")).toBe(true);
+		expect(goRegExp("^(?:us|eu)-\\d+$")?.test("eu-12")).toBe(true);
+		expect(goRegExp("^\\w+\\.\\w+$")?.test("a.b")).toBe(true);
+	});
+});
+
+describe("buildInputs", () => {
+	const { buildInputs } = jest.requireActual<typeof import("../model")>("../model");
+	it("keeps stored values but resets ephemeral ones to their default", () => {
+		const params = [param({ name: "cpu" }), param({ name: "reset", ephemeral: true })];
+		const previous = [
+			{ name: "cpu", value: "4" },
+			{ name: "reset", value: "true" },
+			{ name: "removed", value: "x" },
+		];
+		expect(buildInputs(params, previous)).toEqual({ cpu: "4", removed: "x" });
 	});
 });

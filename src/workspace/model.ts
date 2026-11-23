@@ -275,6 +275,19 @@ export const blockedParameters = (
 	return ask.filter((p) => !p.mutable && has.has(p.name));
 };
 
+/**
+ * The values a build would use without changes: the previous build's, except
+ * ephemeral parameters, which coderd resets to their default on every build.
+ * A dynamic template is evaluated with these.
+ */
+export const buildInputs = (
+	params: readonly TemplateVersionParameter[],
+	previous: readonly WorkspaceBuildParameter[],
+): ParameterValues => {
+	const ephemeral = new Set(params.filter((p) => p.ephemeral).map((p) => p.name));
+	return Object.fromEntries(previous.filter((p) => !ephemeral.has(p.name)).map((p) => [p.name, p.value]));
+};
+
 /** Parameter names that the preset sets. The form locks these. */
 export const presetParameterNames = (preset: Preset | null | undefined): Set<string> =>
 	new Set((preset?.Parameters ?? []).map((p) => p.Name));
@@ -378,32 +391,97 @@ export const validateParameter = (
 };
 
 /**
- * RE2 syntax that JavaScript reads differently or not at all: \A, \z, \Z,
- * \Q...\E, \C, POSIX classes such as [[:alpha:]], (?P<name>...), and flags
- * anywhere but the start. A local check of such a pattern could reject a
- * value that coderd accepts, so the app leaves it to the server.
+ * Translates an RE2 pattern body to JavaScript (with the `u` flag), or
+ * returns null. Only syntax that both engines read the same way passes:
+ * literals, escaped punctuation, \d \w \b \t \n \r, simple character
+ * classes, (...) and (?:...) groups, alternation, anchors, and quantifiers.
+ * Anything else (POSIX classes, \p, \A, \z, \s, named groups, flags inside
+ * the pattern, ...) returns null, and the server checks the value.
  */
-const RE2_ONLY = /\\[AzZQEC]|\[\[:|\(\?P<|.\(\?[imsU-]+[):]/;
+const translateRE2 = (source: string, flags: string): string | null => {
+	// With "i" and "u", JavaScript's \b also treats U+017F and U+212A as word
+	// characters; RE2 does not.
+	const dotAll = flags.includes("s");
+	if (flags.includes("i") && /\\b/.test(source)) return null;
+	const isPunct = (c: string) => /^[!-/:-@[-`{-~]$/.test(c);
+	const escape = (c: string | undefined): string | null =>
+		c !== undefined && ("dwbtnr".includes(c) || isPunct(c)) ? `\\${c}` : null;
+	let out = "";
+	let i = 0;
+	while (i < source.length) {
+		const c = source[i];
+		if (c === "\\") {
+			const e = escape(source[i + 1]);
+			if (e === null) return null;
+			out += e;
+			i += 2;
+		} else if (c === "[") {
+			let j = i + 1;
+			let cls = "[";
+			if (source[j] === "^") {
+				cls += "^";
+				j++;
+			}
+			// RE2 reads a leading "]" as a literal; JavaScript as the end.
+			if (source[j] === "]") return null;
+			while (j < source.length && source[j] !== "]") {
+				const d = source[j];
+				if (d === "[" && source[j + 1] === ":") return null;
+				if (d === "\\") {
+					const next = source[j + 1];
+					// \b means backspace in a JavaScript class, not in RE2.
+					if (next === "b") return null;
+					const e = escape(next);
+					if (e === null) return null;
+					cls += e;
+					j += 2;
+				} else {
+					cls += d === "[" ? "\\[" : d;
+					j++;
+				}
+			}
+			if (j >= source.length) return null;
+			out += `${cls}]`;
+			i = j + 1;
+		} else if (c === "(") {
+			if (source[i + 1] === "?") {
+				if (source[i + 2] !== ":") return null;
+				out += "(?:";
+				i += 3;
+			} else {
+				out += "(";
+				i++;
+			}
+		} else if (c === "{") {
+			const m = /^\{\d+(,\d*)?\}/.exec(source.slice(i));
+			if (!m) return null;
+			out += m[0];
+			i += m[0].length;
+		} else if (c === ".") {
+			// RE2's "." excludes only \n; JavaScript's also \r, U+2028, U+2029.
+			out += dotAll ? "." : "[^\\n]";
+			i++;
+		} else {
+			out += c;
+			i++;
+		}
+	}
+	return out;
+};
 
 /**
  * Compiles a Go (RE2) pattern as a JavaScript RegExp, or returns null. Go
  * writes flags inline at the start, such as "(?i)^eu$"; JavaScript needs them
- * as flags. Returns null when JavaScript cannot compile the pattern or would
- * read it differently; the server still checks the value.
+ * as flags. Returns null when JavaScript cannot read the pattern the same
+ * way; the server still checks the value.
  */
 export const goRegExp = (pattern: string): RegExp | null => {
-	if (RE2_ONLY.test(pattern)) return null;
-	const inline = /^\(\?([imsU]+)\)/.exec(pattern);
-	let source = pattern;
-	let flags = "";
-	if (inline) {
-		// RE2's U (ungreedy) has no JavaScript form.
-		if (inline[1].includes("U")) return null;
-		flags = [...new Set(inline[1])].join("");
-		source = pattern.slice(inline[0].length);
-	}
+	const inline = /^\(\?([ims]+)\)/.exec(pattern);
+	const flags = inline ? [...new Set(inline[1])].join("") : "";
+	const source = translateRE2(inline ? pattern.slice(inline[0].length) : pattern, flags);
+	if (source === null) return null;
 	try {
-		return new RegExp(source, flags);
+		return new RegExp(source, `${flags}u`);
 	} catch {
 		return null;
 	}

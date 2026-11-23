@@ -16,6 +16,7 @@ import {
 	activateWorkspace,
 	cancelWorkspaceBuild,
 	createWorkspaceBuild,
+	evaluateDynamicParameters,
 	getBuildLogs,
 	getBuildParameters,
 	getRichParameters,
@@ -27,10 +28,12 @@ import { useClient } from "@/auth/session";
 
 import {
 	blockedParameters,
+	buildInputs,
 	isOlderWorkspace,
 	isTransitioning,
 	type ParameterValues,
 	parametersToAsk,
+	previewToParameter,
 	startVersionId,
 	type WorkspaceAction,
 	workspaceAbilities,
@@ -228,22 +231,21 @@ const unquoteGo = (inner: string): string => {
 };
 
 /**
- * The parameters a rejected build names. Field errors come first. Without
- * them, classic coderd's two known formats: the message "Unable to validate
- * parameter %q" and the detail "Parameter %q is not mutable ...". Other
- * text is ignored, so a name mentioned in free-form detail does not count.
+ * The parameters a rejected build names. Field errors come first (dynamic
+ * templates send them). Without them, the whole message must be classic
+ * coderd's `Unable to validate parameter %q`. The detail is not read: it
+ * names the same parameter, and a template's own validation text in it can
+ * mention other names.
  */
 export const rejectedParameterNames = (err: ApiError): string[] => {
 	const fields = err.validations.map((v) => v.field).filter(Boolean);
-	if (fields.length > 0) return fields;
-	const found = new Set<string>();
-	const quoted = '"((?:[^"\\\\]|\\\\.)*)"';
-	const canonical = new RegExp(`^Unable to validate parameter ${quoted}`).exec(err.message);
-	if (canonical) found.add(unquoteGo(canonical[1]));
-	const immutable = new RegExp(`Parameter ${quoted} is not mutable`).exec(err.detail ?? "");
-	if (immutable) found.add(unquoteGo(immutable[1]));
-	return [...found];
+	if (fields.length > 0) return [...new Set(fields)];
+	const classic = /^Unable to validate parameter "((?:[^"\\]|\\.)*)"$/.exec(err.message);
+	return classic ? [unquoteGo(classic[1])] : [];
 };
+
+/** The form an update submits from: the build, version, and flow it showed. */
+export type UpdateForm = { versionId: string; buildId: string; dynamic: boolean };
 
 /**
  * Reads the workspace and returns it if its latest build is still the one the
@@ -346,14 +348,16 @@ export const useWorkspaceActions = () => {
 	);
 
 	const stopAndWait = useCallback(
-		async (ws: Workspace) => {
-			if (ws.latest_build.status !== "running") return;
+		/** Returns the stop build's ID, or null when the workspace was not running. */
+		async (ws: Workspace): Promise<string | null> => {
+			if (ws.latest_build.status !== "running") return null;
 			const stop = await createWorkspaceBuild(client, ws.id, { transition: "stop" });
 			void refresh(ws.id);
 			const stopped = await waitForBuild(client, ws.id, stop);
 			if (stopped.latest_build.status !== "stopped") {
 				throw new Error(`The stop build ended as "${stopped.latest_build.status}".`);
 			}
+			return stop.id;
 		},
 		[client, refresh],
 	);
@@ -363,19 +367,19 @@ export const useWorkspaceActions = () => {
 	 *
 	 * It stops, waits for that stop build, then starts the checked version
 	 * (pinned). It does not use a chained start (on_success): coderd checks
-	 * the chained start's parameters only after the stop, so a rejected
+	 * the chained start's parameters only after the stop and records a
+	 * rejection itself, so the stop request cannot report it, and a rejected
 	 * update would leave the workspace stopped with no error. A start error
 	 * is reported, and the form stays open for a value the user can change.
 	 * When a value that cannot change blocks the update, a classic template
 	 * closes the form (nothing in it can help); a dynamic template keeps it
 	 * open, because the rejection can depend on other values. Like the web
 	 * UI, this leaves a short gap between the stop and the start; closing it
-	 * needs a pinned chained start, which needs template admin rights.
+	 * needs a pinned chained start, which needs template update permission.
 	 */
 	const update = useCallback(
-		async (ws: Workspace, values?: WorkspaceBuildParameter[], versionId?: string, basedOnBuildId?: string) => {
-			const targetVersion =
-				versionId ?? (await getTemplate(client, ws.template_id)).active_version_id;
+		async (ws: Workspace, values?: WorkspaceBuildParameter[], form?: UpdateForm) => {
+			const targetVersion = form?.versionId ?? (await getTemplate(client, ws.template_id)).active_version_id;
 			// Always work from the current state, never from the snapshot a
 			// form was opened with.
 			const now = await getWorkspace(client, ws.id);
@@ -383,6 +387,7 @@ export const useWorkspaceActions = () => {
 				getRichParameters(client, targetVersion),
 				getBuildParameters(client, now.latest_build.id),
 			]);
+			const isDynamic = (at: Workspace) => !at.template_use_classic_parameter_flow;
 			const openForm = (
 				at: Workspace,
 				atPrevious: WorkspaceBuildParameter[],
@@ -396,7 +401,7 @@ export const useWorkspaceActions = () => {
 					parameters,
 					ask,
 					previous: atPrevious,
-					dynamic: !at.template_use_classic_parameter_flow,
+					dynamic: isDynamic(at),
 					draft,
 				});
 			const names = (blocked: readonly { name: string; display_name?: string }[]) =>
@@ -412,22 +417,50 @@ export const useWorkspaceActions = () => {
 				);
 			};
 			// The same case for a dynamic template: a rule can depend on other
-			// values, so keep the form open. It evaluates the template on the
-			// server and shows every editable field; the blocked ones show
-			// locked. The flow comes from the snapshot `at`, the latest read.
-			const handleBlocked = (
-				at: Workspace,
-				atPrevious: WorkspaceBuildParameter[],
-				ask: TemplateVersionParameter[],
-				blocked: TemplateVersionParameter[],
-				draft?: ParameterValues,
-			): Error => {
-				if (at.template_use_classic_parameter_flow) return explainBlocked(blocked);
-				openForm(at, atPrevious, ask, draft);
-				return new Error(
+			// values, so the form stays open. It evaluates the template on the
+			// server and shows the blocked fields locked.
+			const keepOpenBlocked = (blocked: readonly { name: string; display_name?: string }[]) =>
+				new Error(
 					`The new template version does not accept the current value of ${names(blocked)}, which cannot change after creation. Its rules can depend on other values: change them and try again, or ask a template admin.`,
 				);
+			// What the new version needs, from one snapshot. A classic
+			// template's rules are static, so the app checks them. A dynamic
+			// template's rules can depend on other values and on the owner, so
+			// the server evaluates them with the values the build would use.
+			// Opens the form when a value needs a change (always when
+			// `reopen`); closes it for a classic blocked value. Returns the
+			// fields that need a change and the error for a blocked value.
+			const check = async (
+				at: Workspace,
+				atPrevious: WorkspaceBuildParameter[],
+				reopen: boolean,
+			): Promise<{ ask: TemplateVersionParameter[]; blockedError: Error | null }> => {
+				if (!isDynamic(at)) {
+					const ask = reopen ? recheckAsk(parameters, atPrevious) : parametersToAsk(parameters, atPrevious);
+					const blocked = blockedParameters(ask, atPrevious);
+					if (blocked.length > 0) return { ask, blockedError: explainBlocked(blocked) };
+					if (ask.length > 0 || reopen) openForm(at, atPrevious, ask);
+					return { ask, blockedError: null };
+				}
+				const evaluated = await evaluateDynamicParameters(
+					client,
+					targetVersion,
+					buildInputs(parameters, atPrevious),
+					at.owner_id,
+				);
+				const failing = evaluated.parameters.filter((p) => p.diagnostics.some((d) => d.severity === "error"));
+				const failed = failing.length > 0 || (evaluated.diagnostics ?? []).some((d) => d.severity === "error");
+				const ask = failing.map(previewToParameter);
+				const has = new Set(atPrevious.map((p) => p.name));
+				const blocked = ask.filter((p) => !p.mutable && has.has(p.name));
+				if (failed || reopen) openForm(at, atPrevious, ask);
+				return { ask: failed ? ask : [], blockedError: blocked.length > 0 ? keepOpenBlocked(blocked) : null };
 			};
+			// A form belongs to one build and one parameter flow. If either
+			// changed (another build ran, or an admin switched the template's
+			// flow), the right form opens again with fresh values.
+			const formStale = (at: Workspace) =>
+				!!values && (form?.buildId !== at.latest_build.id || form?.dynamic !== isDynamic(at));
 
 			// A tap on Update belongs to the build on screen. If another build
 			// ran since, do nothing and let the user look again.
@@ -437,33 +470,32 @@ export const useWorkspaceActions = () => {
 			) {
 				throw new Error("The workspace changed since you looked at it. Check it, then try again.");
 			}
-			// Values from a form belong to the build it was opened with. If
-			// another build ran since, show the form again with fresh values.
-			if (values && basedOnBuildId !== now.latest_build.id) {
-				const ask = recheckAsk(parameters, previous);
-				const blocked = blockedParameters(ask, previous);
-				if (blocked.length > 0) throw handleBlocked(now, previous, ask, blocked);
-				openForm(now, previous, ask);
-				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
+			if (formStale(now)) {
+				const { blockedError } = await check(now, previous, true);
+				throw (
+					blockedError ??
+					new Error("The workspace changed while the form was open. Check the values, then update again.")
+				);
 			}
 			// Check everything before anything stops the workspace.
 			if (values) {
-				const prev = new Map(previous.map((p) => [p.name, p.value]));
-				const changedImmutable = parameters.filter(
-					(p) =>
-						!p.mutable &&
-						prev.has(p.name) &&
-						values.some((v) => v.name === p.name && v.value !== prev.get(p.name)),
-				);
-				if (changedImmutable.length > 0) throw explainBlocked(changedImmutable);
-			} else {
-				const ask = parametersToAsk(parameters, previous);
-				const blocked = blockedParameters(ask, previous);
-				if (blocked.length > 0) throw handleBlocked(now, previous, ask, blocked);
-				if (ask.length > 0) {
-					openForm(now, previous, ask);
-					return;
+				// A classic template's mutability is static. A dynamic
+				// template's can depend on the owner and other values; the
+				// form showed the evaluated one, and coderd enforces it.
+				if (!isDynamic(now)) {
+					const prev = new Map(previous.map((p) => [p.name, p.value]));
+					const changedImmutable = parameters.filter(
+						(p) =>
+							!p.mutable &&
+							prev.has(p.name) &&
+							values.some((v) => v.name === p.name && v.value !== prev.get(p.name)),
+					);
+					if (changedImmutable.length > 0) throw explainBlocked(changedImmutable);
 				}
+			} else {
+				const { ask, blockedError } = await check(now, previous, false);
+				if (blockedError) throw blockedError;
+				if (ask.length > 0) return;
 			}
 
 			// Another build can finish while the reads above run. Check again
@@ -471,15 +503,18 @@ export const useWorkspaceActions = () => {
 			// checks did not see. (A build can still land between this read and
 			// the stop request; coderd has no expected-build precondition.)
 			const latest = await getWorkspace(client, ws.id);
-			if (latest.latest_build.id !== now.latest_build.id) {
+			const latestChanged = latest.latest_build.id !== now.latest_build.id;
+			if (latestChanged || formStale(latest)) {
 				if (values) {
-					const latestPrevious = await getBuildParameters(client, latest.latest_build.id);
-					const ask = recheckAsk(parameters, latestPrevious);
-					const blocked = blockedParameters(ask, latestPrevious);
-					if (blocked.length > 0) throw handleBlocked(latest, latestPrevious, ask, blocked);
-					openForm(latest, latestPrevious, ask);
+					const latestPrevious = latestChanged ? await getBuildParameters(client, latest.latest_build.id) : previous;
+					const { blockedError } = await check(latest, latestPrevious, true);
+					if (blockedError) throw blockedError;
 				}
-				throw new Error("Another build ran on this workspace just now. Check it, then update again.");
+				throw new Error(
+					latestChanged
+						? "Another build ran on this workspace just now. Check it, then update again."
+						: "The template's parameter settings changed. Check the values, then update again.",
+				);
 			}
 			// Decide from this final snapshot: the same build can have moved on
 			// (for example from starting to running) since the first read.
@@ -487,7 +522,9 @@ export const useWorkspaceActions = () => {
 				throw new Error("A build is running on this workspace. Update again when it finishes.");
 			}
 			const wasRunning = latest.latest_build.status === "running";
-			await stopAndWait(latest);
+			// The build the start follows: this update's stop, or the build
+			// that was already there.
+			const ownBuildId = (await stopAndWait(latest)) ?? latest.latest_build.id;
 			try {
 				await createWorkspaceBuild(client, ws.id, {
 					transition: "start",
@@ -511,8 +548,23 @@ export const useWorkspaceActions = () => {
 								? previous
 								: await getBuildParameters(client, after.latest_build.id);
 					} catch {
+						setParameterRequest(null);
 						throw new Error(
 							`${prefix}The new version did not accept the parameters, and the current values did not load. Tap Update to try again.`,
+						);
+					}
+					// Another client's build ran after this update's stop. The
+					// values entered here belong to the old state: show that
+					// build's values instead and ask the user to check them.
+					if (after.latest_build.id !== ownBuildId) {
+						let blocked = "";
+						try {
+							blocked = (await check(after, afterPrevious, true)).blockedError?.message ?? "";
+						} catch {
+							setParameterRequest(null);
+						}
+						throw new Error(
+							`${prefix}${blocked ? `${blocked} ` : ""}Another build ran on this workspace meanwhile. Check the values, then update again.`,
 						);
 					}
 					// Field errors name the parameters. Classic coderd names one
@@ -523,17 +575,20 @@ export const useWorkspaceActions = () => {
 					const rejected = rejectedParameterNames(err);
 					const submitted = values ?? [];
 					const draft: ParameterValues = Object.fromEntries(submitted.map((v) => [v.name, v.value]));
-					const names = [...new Set([...rejected, ...submitted.map((v) => v.name)])];
+					const asked = [...new Set([...rejected, ...submitted.map((v) => v.name)])];
 					const ask =
-						names.length > 0
-							? parametersToAsk(parameters, afterPrevious, names)
+						asked.length > 0
+							? parametersToAsk(parameters, afterPrevious, asked)
 							: parameters.filter((p) => p.mutable && !p.ephemeral);
-					// Only a rejected (or now invalid) value blocks; an unchanged
-					// immutable field the user submitted shows locked.
-					const blocked = blockedParameters(parametersToAsk(parameters, afterPrevious, rejected), afterPrevious);
-					if (blocked.length > 0) {
-						throw new Error(prefix + handleBlocked(after, afterPrevious, ask, blocked, draft).message);
+					if (!isDynamic(after)) {
+						// Only a rejected (or now invalid) value blocks; an
+						// unchanged immutable field the user submitted shows
+						// locked.
+						const blocked = blockedParameters(parametersToAsk(parameters, afterPrevious, rejected), afterPrevious);
+						if (blocked.length > 0) throw new Error(prefix + explainBlocked(blocked).message);
 					}
+					// A dynamic form evaluates again and shows the server's
+					// errors, also for a value that cannot change.
 					openForm(after, afterPrevious, ask, draft);
 					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
 				}
@@ -601,7 +656,17 @@ export const useWorkspaceActions = () => {
 						});
 						break;
 					case "update":
-						await update(ws, values, parameterRequest?.versionId, parameterRequest?.buildId);
+						await update(
+							ws,
+							values,
+							parameterRequest
+								? {
+										versionId: parameterRequest.versionId,
+										buildId: parameterRequest.buildId,
+										dynamic: parameterRequest.dynamic,
+									}
+								: undefined,
+						);
 						break;
 					case "activate":
 						await activateWorkspace(client, ws.id);
