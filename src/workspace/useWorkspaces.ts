@@ -343,12 +343,17 @@ export const useWorkspaceActions = () => {
 					ask,
 					previous: atPrevious,
 				});
-			const explainBlocked = (blocked: readonly { name: string; display_name?: string }[]) =>
-				new Error(
+			// An update that a field the user cannot change blocks has no use for
+			// the form: close it, so the error shows on the workspace screen
+			// and the stale form cannot be submitted again.
+			const explainBlocked = (blocked: readonly { name: string; display_name?: string }[]) => {
+				setParameterRequest(null);
+				return new Error(
 					`The new template version does not accept the current value of ${blocked
 						.map((p) => `"${p.display_name || p.name}"`)
 						.join(", ")}, and it cannot change after creation. Ask a template admin to fix the template, or create a new workspace.`,
 				);
+			};
 
 			// Values from a form belong to the build it was opened with. If
 			// another build ran since, show the form again with fresh values.
