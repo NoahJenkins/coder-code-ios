@@ -353,3 +353,15 @@ describe("retired list options", () => {
 		});
 	});
 });
+
+describe("Go regular expressions", () => {
+	const { goRegExp, validateParameter: check } = jest.requireActual<typeof import("../model")>("../model");
+	it("turns leading inline flags into JavaScript flags", () => {
+		expect(goRegExp("(?i)^eu$")?.test("EU")).toBe(true);
+		expect(goRegExp("(?is)^a.b$")?.test("A\nB")).toBe(true);
+		expect(goRegExp("(?U)a+")).toBeNull();
+		expect(goRegExp("[")).toBeNull();
+		expect(check(param({ validation_regex: "(?i)^eu$" }), "us")).not.toBeNull();
+		expect(check(param({ validation_regex: "(?i)^eu$" }), "Eu")).toBeNull();
+	});
+});

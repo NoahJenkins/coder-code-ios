@@ -207,6 +207,21 @@ export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean
 };
 
 /**
+ * The parameter names a rejected build names: the field errors, or, from
+ * classic coderd, the name in its message ("Unable to validate parameter
+ * \"region\"") and detail ("Parameter \"region\" is not mutable ...").
+ */
+export const rejectedParameterNames = (err: ApiError): string[] => {
+	const fields = err.validations.map((v) => v.field).filter(Boolean);
+	if (fields.length > 0) return fields;
+	const found = new Set<string>();
+	for (const text of [err.message, err.detail ?? ""]) {
+		for (const m of text.matchAll(/parameter "([^"]+)"/gi)) found.add(m[1]);
+	}
+	return [...found];
+};
+
+/**
  * Reads the workspace and returns it if its latest build is still the one the
  * user saw, in the same state. Otherwise it throws, and nothing is sent.
  */
@@ -311,7 +326,6 @@ export const useWorkspaceActions = () => {
 		[client, refresh],
 	);
 
-	/** Starts the new template version, or asks for missing parameters. */
 	/**
 	 * Starts the new template version, or asks for missing parameters.
 	 *
@@ -319,9 +333,12 @@ export const useWorkspaceActions = () => {
 	 * (pinned). It does not use a chained start (on_success): coderd checks
 	 * the chained start's parameters only after the stop, so a rejected
 	 * update would leave the workspace stopped with no error. A start error
-	 * here is reported, and the form stays open. Like the web UI, this leaves
-	 * a short gap between the stop and the start; closing it needs a pinned
-	 * chained start, which needs template admin rights.
+	 * is reported, and the form stays open for a value the user can change.
+	 * When a value that cannot change blocks the update, a classic template
+	 * closes the form (nothing in it can help); a dynamic template keeps it
+	 * open, because the rejection can depend on other values. Like the web
+	 * UI, this leaves a short gap between the stop and the start; closing it
+	 * needs a pinned chained start, which needs template admin rights.
 	 */
 	const update = useCallback(
 		async (ws: Workspace, values?: WorkspaceBuildParameter[], versionId?: string, basedOnBuildId?: string) => {
@@ -343,15 +360,33 @@ export const useWorkspaceActions = () => {
 					ask,
 					previous: atPrevious,
 				});
-			// An update that a field the user cannot change blocks has no use for
-			// the form: close it, so the error shows on the workspace screen
-			// and the stale form cannot be submitted again.
+			const names = (blocked: readonly { name: string; display_name?: string }[]) =>
+				blocked.map((p) => `"${p.display_name || p.name}"`).join(", ");
+			// A value the user cannot change blocks the update. In a classic
+			// template its rules do not depend on other values, so the form has
+			// no use: close it, so the error shows on the workspace screen and
+			// the stale form cannot be submitted again.
 			const explainBlocked = (blocked: readonly { name: string; display_name?: string }[]) => {
 				setParameterRequest(null);
 				return new Error(
-					`The new template version does not accept the current value of ${blocked
-						.map((p) => `"${p.display_name || p.name}"`)
-						.join(", ")}, and it cannot change after creation. Ask a template admin to fix the template, or create a new workspace.`,
+					`The new template version does not accept the current value of ${names(blocked)}, and it cannot change after creation. Ask a template admin to fix the template, or create a new workspace.`,
+				);
+			};
+			// The same case for a dynamic template: a rule can depend on other
+			// values, so keep the form open with every editable field (the
+			// blocked ones show locked) and let the user change related values.
+			const handleBlocked = (
+				at: Workspace,
+				atPrevious: WorkspaceBuildParameter[],
+				ask: TemplateVersionParameter[],
+				blocked: TemplateVersionParameter[],
+			): Error => {
+				if (now.template_use_classic_parameter_flow) return explainBlocked(blocked);
+				const editable = parameters.filter((p) => p.mutable && !p.ephemeral);
+				const fields = [...ask, ...editable.filter((p) => !ask.some((a) => a.name === p.name))];
+				openForm(at, atPrevious, fields);
+				return new Error(
+					`The new template version does not accept the current value of ${names(blocked)}, which cannot change after creation. Its rules can depend on other values: change them and try again, or ask a template admin.`,
 				);
 			};
 
@@ -360,7 +395,7 @@ export const useWorkspaceActions = () => {
 			if (values && basedOnBuildId !== now.latest_build.id) {
 				const ask = recheckAsk(parameters, previous);
 				const blocked = blockedParameters(ask, previous);
-				if (blocked.length > 0) throw explainBlocked(blocked);
+				if (blocked.length > 0) throw handleBlocked(now, previous, ask, blocked);
 				openForm(now, previous, ask);
 				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
 			}
@@ -377,7 +412,7 @@ export const useWorkspaceActions = () => {
 			} else {
 				const ask = parametersToAsk(parameters, previous);
 				const blocked = blockedParameters(ask, previous);
-				if (blocked.length > 0) throw explainBlocked(blocked);
+				if (blocked.length > 0) throw handleBlocked(now, previous, ask, blocked);
 				if (ask.length > 0) {
 					openForm(now, previous, ask);
 					return;
@@ -394,7 +429,7 @@ export const useWorkspaceActions = () => {
 					const latestPrevious = await getBuildParameters(client, latest.latest_build.id);
 					const ask = recheckAsk(parameters, latestPrevious);
 					const blocked = blockedParameters(ask, latestPrevious);
-					if (blocked.length > 0) throw explainBlocked(blocked);
+					if (blocked.length > 0) throw handleBlocked(latest, latestPrevious, ask, blocked);
 					openForm(latest, latestPrevious, ask);
 				}
 				throw new Error("Another build ran on this workspace just now. Check it, then update again.");
@@ -433,15 +468,18 @@ export const useWorkspaceActions = () => {
 							`${prefix}The new version did not accept the parameters, and the current values did not load. Tap Update to try again.`,
 						);
 					}
-					// Field errors name the parameters. Classic templates can
-					// fail without them; then offer every changeable parameter.
-					const rejected = err.validations.map((v) => v.field);
+					// Field errors name the parameters. Classic coderd names the
+					// parameter only in its message; without either, offer every
+					// changeable parameter.
+					const rejected = rejectedParameterNames(err);
 					const ask =
 						rejected.length > 0
 							? parametersToAsk(parameters, afterPrevious, rejected)
 							: parameters.filter((p) => p.mutable && !p.ephemeral);
 					const blocked = blockedParameters(ask, afterPrevious);
-					if (blocked.length > 0) throw new Error(prefix + explainBlocked(blocked).message);
+					if (blocked.length > 0) {
+						throw new Error(prefix + handleBlocked(after, afterPrevious, ask, blocked).message);
+					}
 					openForm(after, afterPrevious, ask);
 					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
 				}

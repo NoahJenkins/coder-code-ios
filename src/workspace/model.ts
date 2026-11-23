@@ -368,15 +368,35 @@ export const validateParameter = (
 		return "Choose true or false.";
 	}
 	if (param.type === "string" && param.validation_regex) {
-		try {
-			if (!new RegExp(param.validation_regex).test(value)) {
-				return param.validation_error || "The value has the wrong format.";
-			}
-		} catch {
-			// The server checks a pattern that JavaScript cannot compile.
+		const re = goRegExp(param.validation_regex);
+		// null: a pattern JavaScript cannot compile; the server still checks it.
+		if (re && !re.test(value)) {
+			return param.validation_error || "The value has the wrong format.";
 		}
 	}
 	return null;
+};
+
+/**
+ * Compiles a Go (RE2) pattern as a JavaScript RegExp, or returns null. Go
+ * writes flags inline at the start, such as "(?i)^eu$"; JavaScript needs them
+ * as flags. Returns null for a pattern JavaScript cannot compile.
+ */
+export const goRegExp = (pattern: string): RegExp | null => {
+	const inline = /^\(\?([imsU]+)\)/.exec(pattern);
+	let source = pattern;
+	let flags = "";
+	if (inline) {
+		// RE2's U (ungreedy) has no JavaScript form.
+		if (inline[1].includes("U")) return null;
+		flags = [...new Set(inline[1])].join("");
+		source = pattern.slice(inline[0].length);
+	}
+	try {
+		return new RegExp(source, flags);
+	} catch {
+		return null;
+	}
 };
 
 export const validateParameters = (
