@@ -119,9 +119,10 @@ export function NewChatSheet({
 				...(harness
 					? {}
 					: {
-							// Only what the user picked: otherwise coderd applies the
-							// user's personal default model and effort, when set.
-							model_config_id: modelId ? model?.id : undefined,
+							// Only when the user picked a model or an effort: otherwise
+							// coderd applies the user's personal default model and
+							// effort. An effort goes with the model it was picked for.
+							model_config_id: modelId || effortChoice ? model?.id : undefined,
 							reasoning_effort: modelId || effortChoice ? effort : undefined,
 							plan_mode: planMode ? ("plan" as const) : undefined,
 						}),

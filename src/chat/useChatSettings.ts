@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { getChatHarnesses, getChatModels, updateChat, updateChatHarness } from "@/api/chats";
 import type { Chat, ChatHarnessConfigOption, ChatPlanMode } from "@/api/typesGenerated";
@@ -48,6 +48,13 @@ export type ChatSettings =
 	  };
 
 /**
+ * Plan mode changes on their way to the server, by chat ID, for the app's
+ * lifetime: a chat screen that opens again while a change is still pending
+ * also waits for it before it sends.
+ */
+const planChanges = new Map<string, Promise<void>>();
+
+/**
  * The model, reasoning effort, and plan mode of a built-in agent chat, or
  * the config options of a harness chat, and how to change them after the
  * chat started.
@@ -60,9 +67,23 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 	const [chosenEffort, setChosenEffort] = useState<string | undefined>();
 	const [pending, setPending] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
-	// The latest plan mode change; a send waits for it.
-	const planChange = useRef<Promise<void> | null>(null);
-	const [planModePending, setPlanModePending] = useState(false);
+	const chatId = chat?.id;
+	// Re-renders when a plan mode change starts or ends.
+	const [, setPlanTick] = useState(0);
+	const pendingPlanChange = chatId ? planChanges.get(chatId) : undefined;
+	// Follow a change that another screen of this chat started.
+	useEffect(() => {
+		if (!pendingPlanChange) return;
+		let live = true;
+		void pendingPlanChange
+			.catch(() => undefined)
+			.finally(() => {
+				if (live) setPlanTick((t) => t + 1);
+			});
+		return () => {
+			live = false;
+		};
+	}, [pendingPlanChange]);
 
 	const catalog = useQuery({
 		queryKey: ["chat-models", chat?.organization_id],
@@ -115,20 +136,19 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 		model,
 		effort,
 		planMode: planModeOn(chat),
-		planModePending,
+		planModePending: !!pendingPlanChange,
 		loading: catalog.isLoading,
 		error: error ?? (catalog.error ? (catalog.error as Error).message : null),
 		setModel: setChosenModel,
 		setEffort: setChosenEffort,
 		setPlanMode: async (on) => {
 			// One change at a time (the toggle is disabled meanwhile).
-			if (planChange.current) return;
+			if (planChanges.has(chat.id)) return;
 			setError(null);
 			const before = chat.plan_mode;
 			queryClient.setQueryData<Chat>(["chat", chat.id], (prev) =>
 				prev ? { ...prev, plan_mode: on ? "plan" : undefined } : prev,
 			);
-			setPlanModePending(true);
 			const change = (async () => {
 				try {
 					// coderd clears plan mode with "" (codersdk.UpdateChatRequest);
@@ -141,17 +161,19 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 					setError(err instanceof Error ? err.message : "Plan mode did not change.");
 					throw err;
 				} finally {
-					planChange.current = null;
-					setPlanModePending(false);
+					planChanges.delete(chat.id);
+					setPlanTick((t) => t + 1);
 				}
 			})();
-			planChange.current = change;
+			planChanges.set(chat.id, change);
+			setPlanTick((t) => t + 1);
 			await change.catch(() => undefined);
 		},
 		messageSettings: async () => {
-			if (planChange.current) {
+			const pendingChange = planChanges.get(chat.id);
+			if (pendingChange) {
 				try {
-					await planChange.current;
+					await pendingChange;
 				} catch {
 					throw new Error("Plan mode did not change, so the message was not sent. Check plan mode, then send again.");
 				}
