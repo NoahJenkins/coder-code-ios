@@ -21,6 +21,14 @@ export class ApiError extends Error {
 	}
 }
 
+/** Thrown for a request from a session that has signed out. Never retry it. */
+export class SessionEndedError extends Error {
+	constructor() {
+		super("Signed out.");
+		this.name = "SessionEndedError";
+	}
+}
+
 /**
  * Supplies the deployment URL and a valid access token. The session layer
  * implements it, so the client can refresh a token and retry once.

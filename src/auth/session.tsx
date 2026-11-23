@@ -12,7 +12,7 @@ import {
 } from "react";
 
 import { getMe } from "@/api/chats";
-import { ApiError, CoderClient } from "@/api/client";
+import { ApiError, CoderClient, SessionEndedError } from "@/api/client";
 import type { User } from "@/api/typesGenerated";
 import { cancelPushRegistration, forgetPushOnDevice } from "@/push/push";
 
@@ -111,7 +111,7 @@ class LiveSession {
 	}
 
 	private assertLive() {
-		if (!this.live) throw new Error("Signed out.");
+		if (!this.live) throw new SessionEndedError();
 	}
 
 	async getAccessToken(): Promise<string> {

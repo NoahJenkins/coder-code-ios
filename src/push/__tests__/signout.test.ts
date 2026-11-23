@@ -136,5 +136,32 @@ describe("sign-out and push registration", () => {
 		expect(Date.now() - started).toBeLessThan(5_000);
 		expect(client.request).not.toHaveBeenCalled();
 	}, 10_000);
+
+	it("sends the next session's registration only after a late one from the ended session", async () => {
+		let finishA: (v: unknown) => void = () => undefined;
+		const clientA = fakeClient(() => new Promise((resolve) => (finishA = resolve)));
+		const clientB = fakeClient(async () => ({ id: "row-b" }));
+
+		const a = push.registerForPush(clientA);
+		await new Promise((r) => setTimeout(r, 0));
+		expect(clientA.request).toHaveBeenCalledTimes(1);
+
+		// Session A signs out without waiting; session B starts and registers.
+		void push.cancelPushRegistration();
+		const b = push.registerForPush(clientB, () => false, push.pushGeneration());
+		await new Promise((r) => setTimeout(r, 0));
+		// B's POST waits for A's, so B's lands last on the server.
+		expect(clientB.request).not.toHaveBeenCalled();
+
+		finishA({ id: "row-a" });
+		await a;
+		await b;
+		expect(clientB.request).toHaveBeenCalledTimes(1);
+		expect(mockStore.get("coder.push.device.v1")).toBe("row-b");
+		// A's late row is queued for deletion, not kept.
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://coder.example.com", deviceId: "row-a" },
+		]);
+	});
 });
 

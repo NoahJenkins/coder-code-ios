@@ -101,6 +101,17 @@ export const pushGeneration = (): number => generation;
  * registration to settle. The generation changes before the first await, so
  * nothing can start registering in between.
  */
+/** How long registration waits for the APNs token. */
+const TOKEN_WAIT_MS = 30_000;
+
+let postChain: Promise<unknown> = Promise.resolve();
+/** Runs registration POSTs one after another, in call order. */
+const serialPost = <T,>(post: () => Promise<T>): Promise<T> => {
+	const run = postChain.then(post, post);
+	postChain = run.catch(() => undefined);
+	return run;
+};
+
 /**
  * How long sign-out waits for a running registration. The APNs token request
  * can wait indefinitely without a network, so sign-out must not depend on it.
@@ -153,7 +164,16 @@ const registerOnce = async (
 
 	let token: string;
 	try {
-		token = (await Notifications.getDevicePushTokenAsync()).data as string;
+		// Without a network, iOS can hold the token request indefinitely.
+		// Expo shares one native request across callers; that is harmless
+		// (the token belongs to the app on this phone, not to an account), but
+		// do not wait on it forever.
+		const result = await Promise.race([
+			Notifications.getDevicePushTokenAsync(),
+			new Promise<null>((resolve) => setTimeout(() => resolve(null), TOKEN_WAIT_MS)),
+		]);
+		if (!result) return { status: "unavailable" };
+		token = result.data as string;
 	} catch {
 		// The simulator without push support, or a build without the entitlement.
 		return { status: "unavailable" };
@@ -161,14 +181,20 @@ const registerOnce = async (
 
 	if (cancelled()) return { status: "unavailable" };
 	try {
-		const device = await client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", {
-			body: {
-				platform: "ios",
-				device_token: token,
-				bundle_id: Application.applicationId ?? "",
-				environment: await apnsEnvironment(),
-			},
+		const body = {
+			platform: "ios",
+			device_token: token,
+			bundle_id: Application.applicationId ?? "",
+			environment: await apnsEnvironment(),
+		};
+		// One registration POST at a time, across sessions. The server moves a
+		// token to whoever registers it last, so a late POST from a session
+		// that ended must not land after the next session's POST.
+		const device = await serialPost(async () => {
+			if (cancelled()) return null;
+			return client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", { body });
 		});
+		if (!device) return { status: "unavailable" };
 		if (cancelled()) {
 			// The session ended while the POST ran (sign-out may not have
 			// waited for it). Queue the new row for deletion instead of

@@ -1,7 +1,7 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { ApiError, type CoderClient } from "@/api/client";
+import { ApiError, type CoderClient, SessionEndedError } from "@/api/client";
 import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
 import type {
 	ProvisionerJobLog,
@@ -207,6 +207,18 @@ export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean
 };
 
 /**
+ * The fields to show when the workspace changed while the update form was
+ * open: the ones that need a value, or every changeable one.
+ */
+const recheckAsk = (
+	parameters: TemplateVersionParameter[],
+	previous: WorkspaceBuildParameter[],
+): TemplateVersionParameter[] => {
+	const ask = parametersToAsk(parameters, previous);
+	return ask.length > 0 ? ask : parameters.filter((p) => p.mutable && !p.ephemeral);
+};
+
+/**
  * Polls until `build` is no longer running. Fails if another build replaced
  * it (for example a stop or start from another client), so a restart never
  * continues after a build it did not start.
@@ -220,7 +232,10 @@ const waitForBuild = async (client: CoderClient, workspaceId: string, build: Wor
 		} catch (err) {
 			// A network error or a 5xx/429 is temporary: keep checking the same
 			// build until the deadline. Other errors (403, 404) stop.
-			const temporary = !(err instanceof ApiError) || err.status >= 500 || err.status === 429;
+			// A request from an ended session is final.
+			const temporary =
+				!(err instanceof SessionEndedError) &&
+				(!(err instanceof ApiError) || err.status >= 500 || err.status === 429);
 			if (!temporary || Date.now() > deadline) throw err;
 			await new Promise((r) => setTimeout(r, 3_000));
 			continue;
@@ -320,6 +335,19 @@ export const useWorkspaceActions = () => {
 			// with: after a rejected start the workspace is already stopped, and
 			// a retry must not send a second stop.
 			const now = await getWorkspace(client, ws.id);
+			// The values were checked against the build the form was opened
+			// with. If another build ran since, check them again first.
+			if (values && now.latest_build.id !== ws.latest_build.id) {
+				const fresh = await getBuildParameters(client, now.latest_build.id);
+				setParameterRequest({
+					workspace: now,
+					versionId: targetVersion,
+					parameters,
+					ask: recheckAsk(parameters, fresh),
+					previous: fresh,
+				});
+				throw new Error("The workspace changed while the form was open. Check the values, then update again.");
+			}
 			const wasRunning = now.latest_build.status === "running";
 			await stopAndWait(now);
 			try {
@@ -340,7 +368,10 @@ export const useWorkspaceActions = () => {
 							: parameters.filter((p) => p.mutable && !p.ephemeral);
 					const blocked = blockedParameters(ask, previous);
 					if (blocked.length > 0) throw new Error(prefix + explainBlocked(blocked).message);
-					setParameterRequest({ workspace: ws, versionId: targetVersion, parameters, ask, previous });
+					// The form keeps the state after this failure, so a retry
+					// does not count the stop as "changed while open".
+					const after = await getWorkspace(client, ws.id).catch(() => now);
+					setParameterRequest({ workspace: after, versionId: targetVersion, parameters, ask, previous });
 					throw new Error(`${prefix}The new version did not accept the parameters: ${err.message}`);
 				}
 				if (prefix && err instanceof Error) throw new Error(prefix + err.message);
