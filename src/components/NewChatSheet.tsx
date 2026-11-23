@@ -12,10 +12,11 @@ import {
 	View,
 } from "react-native";
 
-import { createChat, getChatHarnesses } from "@/api/chats";
+import { createChat, getChatHarnesses, getChatModels } from "@/api/chats";
 import type { ChatHarnessOption, Workspace } from "@/api/typesGenerated";
 import { listWorkspaces } from "@/api/workspaces";
 import { useClient, useSession } from "@/auth/session";
+import { effortLabel, modelChoices, offeredHarnessConfig, pickEffort } from "@/chat/settings";
 import { chatsQueryKey } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
@@ -45,6 +46,11 @@ export function NewChatSheet({
 	const [harness, setHarness] = useState(BUILT_IN);
 	const [directory, setDirectory] = useState("");
 	const [prompt, setPrompt] = useState("");
+	// The built-in agent's model and reasoning effort.
+	const [modelId, setModelId] = useState<string | undefined>();
+	const [effortChoice, setEffortChoice] = useState<string | undefined>();
+	// A harness's config option values that the user picked.
+	const [harnessConfig, setHarnessConfig] = useState<Record<string, string>>({});
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -61,12 +67,39 @@ export function NewChatSheet({
 
 	const user = state.status === "signedIn" ? state.user : null;
 	const orgId = workspace?.organization_id ?? user?.organization_ids[0];
+	const catalog = useQuery({
+		queryKey: ["chat-models", orgId],
+		queryFn: ({ signal }) => getChatModels(client, orgId as string, signal),
+		enabled: visible && !!orgId && harness === BUILT_IN,
+		staleTime: 60_000,
+	});
+	const models = modelChoices(catalog.data);
+	// Until the user picks a model, coderd chooses it (the user's personal
+	// default, else the organization's), so the sheet shows "Default".
+	// A picked model that is no longer offered falls back to "Default", not
+	// to another model.
+	const model = modelId ? models.find((m) => m.id === modelId) : undefined;
+	const effort = model ? pickEffort(effortChoice, model.efforts, model.defaultEffort) : undefined;
+	const chooseModel = (id: string | undefined) => {
+		setModelId(id);
+		setEffortChoice(undefined);
+	};
+	const harnessOptions = (harnesses.data ?? []).find((h) => h.slug === harness)?.config_options ?? [];
+	const chooseHarness = (slug: string) => {
+		setHarness(slug);
+		setHarnessConfig({});
+		// Models belong to the workspace's organization: choose again.
+		chooseModel(undefined);
+	};
 
 	const reset = () => {
 		setWorkspace(initialWorkspace);
 		setHarness(BUILT_IN);
 		setDirectory("");
 		setPrompt("");
+		setModelId(undefined);
+		setEffortChoice(undefined);
+		setHarnessConfig({});
 		setError(null);
 	};
 
@@ -81,8 +114,24 @@ export function NewChatSheet({
 				workspace_id: workspace?.id,
 				harness:
 					harness && workspace
-						? { slug: harness, working_directory: directory.trim() || undefined }
+						? {
+								slug: harness,
+								working_directory: directory.trim() || undefined,
+								// Only the values the user picked that the harness
+								// still offers; the rest keep the harness defaults.
+								config: offeredHarnessConfig(harnessOptions, harnessConfig),
+							}
 						: undefined,
+				// The built-in agent's settings; a harness uses its own.
+				...(harness
+					? {}
+					: {
+							// Only a model the user picked, with its effort: otherwise
+							// coderd applies the user's personal default model and
+							// effort.
+							model_config_id: model?.id,
+							reasoning_effort: model ? effort : undefined,
+						}),
 			});
 			void queryClient.invalidateQueries({ queryKey: chatsQueryKey });
 			reset();
@@ -134,7 +183,7 @@ export function NewChatSheet({
 					/>
 
 					<Text style={styles.section}>Workspace</Text>
-					<Choice label="No workspace" selected={!workspace} onPress={() => { setWorkspace(null); setHarness(BUILT_IN); }} />
+					<Choice label="No workspace" selected={!workspace} onPress={() => { setWorkspace(null); chooseHarness(BUILT_IN); }} />
 					{workspaces.isLoading ? <ActivityIndicator style={styles.spinner} /> : null}
 					{(workspaces.data?.workspaces ?? []).map((w) => (
 						<Choice
@@ -144,7 +193,7 @@ export function NewChatSheet({
 							selected={workspace?.id === w.id}
 							onPress={() => {
 								setWorkspace(w);
-								setHarness(BUILT_IN);
+								chooseHarness(BUILT_IN);
 							}}
 						/>
 					))}
@@ -152,7 +201,7 @@ export function NewChatSheet({
 					{workspace ? (
 						<>
 							<Text style={styles.section}>Agent</Text>
-							<Choice label="Coder agent" detail="The built-in agent" selected={harness === BUILT_IN} onPress={() => setHarness(BUILT_IN)} />
+							<Choice label="Coder agent" detail="The built-in agent" selected={harness === BUILT_IN} onPress={() => chooseHarness(BUILT_IN)} />
 							{harnesses.isLoading ? <ActivityIndicator style={styles.spinner} /> : null}
 							{harnesses.error ? (
 								<Text style={styles.hint}>Harnesses are not available: {(harnesses.error as Error).message}</Text>
@@ -164,7 +213,7 @@ export function NewChatSheet({
 									detail={harnessDetail(h)}
 									selected={harness === h.slug}
 									disabled={!!h.error}
-									onPress={() => setHarness(h.slug)}
+									onPress={() => chooseHarness(h.slug)}
 								/>
 							))}
 							{harness ? (
@@ -178,6 +227,59 @@ export function NewChatSheet({
 									autoCorrect={false}
 									accessibilityLabel="Working directory"
 								/>
+							) : null}
+						</>
+					) : null}
+
+					{harness
+						? harnessOptions.map((option) => {
+								const value = harnessConfig[option.id] ?? option.current_value;
+								return (
+									<View key={option.id} style={styles.group}>
+										<Text style={styles.section}>{option.name}</Text>
+										{option.description ? <Text style={styles.hint}>{option.description}</Text> : null}
+										{option.values.map((v) => (
+											<Choice
+												key={v.id}
+												label={v.name || v.id}
+												detail={v.description || undefined}
+												selected={value === v.id}
+												onPress={() => setHarnessConfig((prev) => ({ ...prev, [option.id]: v.id }))}
+											/>
+										))}
+									</View>
+								);
+							})
+						: null}
+
+					{!harness ? (
+						<>
+							<Text style={styles.section}>Model</Text>
+							{catalog.isLoading ? <ActivityIndicator style={styles.spinner} /> : null}
+							{catalog.error ? (
+								<Text style={styles.hint}>Models did not load: {(catalog.error as Error).message}</Text>
+							) : null}
+							{catalog.data && models.length === 0 ? (
+								<Text style={styles.hint}>No model is available. An admin must add one, or you must add an API key.</Text>
+							) : null}
+							{models.length > 0 ? (
+								<Choice
+									label="Default"
+									detail="Your default model, or the organization's"
+									selected={!model}
+									onPress={() => chooseModel(undefined)}
+								/>
+							) : null}
+							{models.map((m) => (
+								<Choice key={m.id} label={m.label} selected={model?.id === m.id} onPress={() => chooseModel(m.id)} />
+							))}
+							{model && model.efforts.length > 0 ? (
+								<>
+									<Text style={styles.section}>Reasoning effort</Text>
+									{model.efforts.map((e) => (
+										<Choice key={e} label={effortLabel(e)} selected={effort === e} onPress={() => setEffortChoice(e)} />
+									))}
+								</>
 							) : null}
 						</>
 					) : null}
@@ -229,6 +331,7 @@ const styles = StyleSheet.create({
 		color: colors.label,
 	},
 	spinner: { marginVertical: space.sm },
+	group: { gap: space.sm },
 	hint: { fontSize: 13, color: colors.secondaryLabel },
 	error: { fontSize: 15, color: colors.danger, marginTop: space.md },
 	pressed: { opacity: 0.7 },

@@ -96,10 +96,20 @@ export const useChatTimeline = (chatId: string) => {
 	}, [client, chatId, timeline.hasOlder, timeline.messages]);
 
 	const send = useCallback(
-		async (text: string, busyBehavior?: ChatBusyBehavior) => {
+		async (
+			text: string,
+			options: {
+				busyBehavior?: ChatBusyBehavior;
+				model_config_id?: string;
+				reasoning_effort?: string;
+			} = {},
+		) => {
 			const res = await sendChatMessage(client, chatId, {
 				content: [{ type: "text", text }],
-				busy_behavior: busyBehavior,
+				busy_behavior: options.busyBehavior,
+				// The built-in agent's model and effort apply per message.
+				model_config_id: options.model_config_id,
+				reasoning_effort: options.reasoning_effort,
 			});
 			const sent = res.messages ?? (res.message ? [res.message] : []);
 			setTimeline((prev) => {
