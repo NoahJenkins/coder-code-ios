@@ -96,10 +96,13 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const withSettings = async (text: string) => {
 		if (settings.kind !== "builtIn") return send(text);
 		const chosen = await settings.prepareSend();
+		let ok = false;
 		try {
-			return await send(text, chosen);
+			const res = await send(text, chosen);
+			ok = true;
+			return res;
 		} finally {
-			settings.sent(chosen);
+			settings.sent(chosen, ok);
 		}
 	};
 

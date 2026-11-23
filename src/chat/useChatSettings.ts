@@ -42,8 +42,8 @@ export type ChatSettings =
 			 * send; otherwise this throws.
 			 */
 			prepareSend: () => Promise<MessageSettings>;
-			/** After a send that changed plan mode: read the chat again. */
-			sent: (settings: MessageSettings) => void;
+			/** After a send that changed plan mode: record it, and read the chat again. */
+			sent: (settings: MessageSettings, ok: boolean) => void;
 	  }
 	| {
 			kind: "harness";
@@ -153,10 +153,18 @@ export function useChatSettings(chat: Chat | undefined, locked = false): ChatSet
 			// only "plan").
 			return { ...settings, plan_mode: (chosenPlan ? "plan" : "") as ChatPlanMode };
 		},
-		sent: (settings) => {
-			// A lost response leaves the outcome unknown, and watch events
-			// omit a cleared plan mode: read the chat again.
-			if (settings.plan_mode !== undefined) void queryClient.invalidateQueries({ queryKey: ["chat", chat.id] });
+		sent: (settings, ok) => {
+			if (settings.plan_mode === undefined) return;
+			// coderd accepted the message, so the chat has its plan mode now:
+			// show it at once (watch events omit a cleared plan mode, and a
+			// steer sent next must see it).
+			if (ok) {
+				const plan = settings.plan_mode === "plan" ? "plan" : undefined;
+				queryClient.setQueryData<Chat>(["chat", chat.id], (prev) => (prev ? { ...prev, plan_mode: plan } : prev));
+			}
+			// Then read the chat again (a failed or lost response leaves the
+			// outcome unknown).
+			void queryClient.invalidateQueries({ queryKey: ["chat", chat.id] });
 		},
 	};
 }
