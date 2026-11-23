@@ -81,7 +81,15 @@ describe("re2Match", () => {
 		expect(Date.now() - started).toBeLessThan(1_000);
 	});
 
+	it("folds POSIX and Perl classes before negating them", () => {
+		expect(re2Match("(?i)^[[:^lower:]]+$", "A")).toBe(false);
+		expect(re2Match("(?i)^[[:^lower:]]+$", "1")).toBe(true);
+		expect(re2Match("(?i)^[\\W]+$", "-")).toBe(true);
+		expect(re2Match("(?i)^[^\\W]+$", "K")).toBe(true);
+	});
+
 	it("returns null for syntax it does not support", () => {
+		expect(re2Match("^a\\Q\\E{2}$", "aa")).toBeNull();
 		expect(re2Match("(a)\\1", "aa")).toBeNull();
 		expect(re2Match("a**", "a")).toBeNull();
 		expect(re2Match("(", "a")).toBeNull();

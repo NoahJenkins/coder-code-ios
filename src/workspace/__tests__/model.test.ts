@@ -579,7 +579,9 @@ describe("Go value rules", () => {
 		for (const ok of ["1", "-2.5", ".5", "1e3", "1_000.50", "Inf", "-infinity", "NaN", "0x1p-2", "0x1.8p1"]) {
 			expect([ok, isGoFloat(ok)]).toEqual([ok, true]);
 		}
-		for (const bad of ["", "-", "auto", "+NaN", "1__0", "_1", "1e400", "0x1p1024", "0x1", "infin"]) {
+		// The largest binary64 value is fine; one that rounds up overflows.
+		expect(isGoFloat("0x1.fffffffffffffp1023")).toBe(true);
+		for (const bad of ["", "-", "auto", "+NaN", "1__0", "_1", "1e400", "0x1p1024", "0x1", "infin", "0x1.fffffffffffff8p1023"]) {
 			expect([bad, isGoFloat(bad)]).toEqual([bad, false]);
 		}
 	});

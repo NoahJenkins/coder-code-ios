@@ -152,6 +152,9 @@ class Parser {
 					literals.push({ t: "char", test: foldTest((x) => x === cp, flags.i) });
 				}
 				if (this.peek() === "\\") this.pos += 2;
+				// An empty quote lets a following repeat apply to the atom
+				// before it, with Go's nesting rules: leave that to coderd.
+				if (literals.length === 0) throw new Unsupported("empty \\Q\\E");
 				const last = literals.pop();
 				items.push(...literals);
 				if (last) items.push(this.repeat(last));
@@ -221,7 +224,7 @@ class Parser {
 				return this.group(flags);
 			case "[": {
 				// Fold case before negating: (?i)[^a] excludes both a and A.
-				const { test, negate } = this.charClass();
+				const { test, negate } = this.charClass(flags.i);
 				const folded = foldTest(test, flags.i);
 				return { t: "char", test: negate ? not(folded) : folded };
 			}
@@ -368,7 +371,7 @@ class Parser {
 		throw new Unsupported(`escape \\${c}`);
 	}
 
-	private charClass(): { test: CharTest; negate: boolean } {
+	private charClass(fold: boolean): { test: CharTest; negate: boolean } {
 		let negate = false;
 		if (this.peek() === "^") {
 			this.pos++;
@@ -386,7 +389,8 @@ class Parser {
 				if (m) {
 					const posix = POSIX[m[2]];
 					if (!posix) throw new Unsupported("bad POSIX class");
-					tests.push(m[1] ? not(posix) : posix);
+					// Fold before negating, as Go does: (?i)[[:^lower:]] excludes A.
+					tests.push(m[1] ? not(foldTest(posix, fold)) : posix);
 					this.pos += m[0].length;
 					continue;
 				}
@@ -395,7 +399,10 @@ class Parser {
 			if (c === "\\") {
 				const e = this.next();
 				if ("dDwWsSpP".includes(e)) {
-					tests.push(this.escapeClass(e));
+					// \D \W \S \P are negations: fold their positive form first.
+					const negated = "DWSP".includes(e);
+					const positive = negated ? this.escapeClass(e.toLowerCase()) : this.escapeClass(e);
+					tests.push(negated ? not(foldTest(positive, fold)) : positive);
 					continue;
 				}
 				lo = this.escapeLiteral(e);

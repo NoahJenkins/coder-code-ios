@@ -530,10 +530,24 @@ export const isGoFloat = (value: string): boolean => {
 	if (hex) {
 		const [, , int, frac = "", exp] = hex;
 		if (int === "" && frac === "") return false;
-		const mantissa = BigInt(`0x${int || "0"}${frac}`);
+		let mantissa = BigInt(`0x${int || "0"}${frac}`);
 		if (mantissa === 0n) return true;
-		// The highest set bit must stay below 2^1024, or Go reports a range error.
-		const top = mantissa.toString(2).length - 1 + Number(exp) - 4 * frac.length;
+		// Round to binary64's 53 bits (half to even), as Go does; the
+		// rounded value's highest bit must stay below 2^1024, or Go
+		// reports a range error.
+		let shift = mantissa.toString(2).length - 53;
+		if (shift > 0) {
+			const big = BigInt(shift);
+			const rest = mantissa & ((1n << big) - 1n);
+			const half = 1n << (big - 1n);
+			mantissa >>= big;
+			if (rest > half || (rest === half && (mantissa & 1n) === 1n)) mantissa += 1n;
+			if (mantissa === 1n << 53n) {
+				mantissa >>= 1n;
+				shift += 1;
+			}
+		} else shift = 0;
+		const top = mantissa.toString(2).length - 1 + shift + Number(exp) - 4 * frac.length;
 		return top < 1024;
 	}
 	// A decimal; one that overflows is a range error in Go.

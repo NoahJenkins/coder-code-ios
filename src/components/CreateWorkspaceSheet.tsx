@@ -37,6 +37,7 @@ import {
 	toBuildParameters,
 	validateParameters,
 	validateWorkspaceName,
+	valueOf,
 } from "@/workspace/model";
 import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -139,8 +140,18 @@ function DetailsStep({
 
 	const evaluated = useQuery({
 		queryKey: ["dynamic-parameters", versionId, inputs],
-		queryFn: ({ signal }) =>
-			evaluateDynamicParameters(client, versionId, JSON.parse(inputs) as ParameterValues, ownerId, signal),
+		queryFn: async ({ signal }) => {
+			const raw = JSON.parse(inputs) as ParameterValues;
+			const first = await evaluateDynamicParameters(client, versionId, raw, ownerId, signal);
+			// A cleared optional field means its default: Create sends the
+			// default (toBuildParameters), so the preview must check that too.
+			const blanks = (first.parameters ?? []).filter(
+				(p) => !p.required && valueOf(raw, p.name) === "" && p.default_value.valid && p.default_value.value !== "",
+			);
+			if (blanks.length === 0) return first;
+			const resolved = { ...raw, ...Object.fromEntries(blanks.map((p) => [p.name, p.default_value.value])) };
+			return evaluateDynamicParameters(client, versionId, resolved, ownerId, signal);
+		},
 		enabled: dynamic && form.isSuccess && !!ownerId,
 		placeholderData: keepPreviousData,
 	});

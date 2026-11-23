@@ -641,10 +641,20 @@ export const useWorkspaceActions = () => {
 				});
 			} catch (err) {
 				const prefix = wasRunning ? "The workspace stopped, but the new version did not start. " : "";
-				// Not a parameter rejection (for example a 503): keep the form
-				// and its values, now on this update's stop and that stop's own
-				// values, so the next tap checks again from there.
-				if (stopBuildId && !(err instanceof ApiError && err.status === 400)) {
+				// A 400 about workspace tags or presets is the template's
+				// problem, not the parameters': no parameter form can fix it.
+				const templateError =
+					err instanceof ApiError &&
+					err.status === 400 &&
+					/^(Unable to (parse workspace tags|validate presets)|workspace tags validation failed|failed to (parse|evaluate) workspace tag value)/.test(
+						err.message,
+					);
+				const parameterRejection = err instanceof ApiError && err.status === 400 && !templateError;
+				// Not a parameter rejection (for example a 503, or a tag error):
+				// keep the form and its values, now on this update's stop and
+				// that stop's own values, so the next tap checks again from
+				// there.
+				if (stopBuildId && !parameterRejection) {
 					try {
 						const after = await getWorkspace(client, ws.id);
 						if (after.latest_build.id !== ownBuildId) throw new Error("another build");
@@ -659,7 +669,16 @@ export const useWorkspaceActions = () => {
 						setParameterRequest((r) => (r ? { ...r, draft } : r));
 					}
 				}
-				if (err instanceof ApiError && err.status === 400) {
+				if (templateError) {
+					const details = [
+						err.detail,
+						...err.validations.map((v) => `${v.field}: ${v.detail}`),
+					].filter(Boolean);
+					throw new Error(
+						`${prefix}The template could not place or configure the workspace: ${[err.message, ...details].join(". ")}. Ask a template admin.`,
+					);
+				}
+				if (parameterRejection) {
 					// Rebuild the form from one consistent state after the
 					// failure: the current build and its own parameters.
 					// The build ID and its parameters always come as a pair. If

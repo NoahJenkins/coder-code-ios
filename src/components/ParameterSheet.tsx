@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Modal, Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Pressable, ScrollView, Text, View } from "react-native";
 
 import type { WorkspaceBuildParameter } from "@/api/typesGenerated";
 import { evaluateDynamicParameters } from "@/api/workspaces";
@@ -72,7 +72,10 @@ function ClassicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const submit = () => {
 		setAttempted(true);
 		const next = validateParameters(request.ask, values, request.previous);
-		if (Object.keys(next).length === 0) onSubmit(toBuildParameters(request.ask, values));
+		if (Object.keys(next).length > 0) return;
+		// A focused field could still take typing after the values are sent.
+		Keyboard.dismiss();
+		onSubmit(toBuildParameters(request.ask, values));
 	};
 
 	return (
@@ -80,6 +83,8 @@ function ClassicBody({ request, busy, error, onSubmit }: BodyProps) {
 			<Text style={formStyles.hint}>
 				The new template version needs these values. The workspace keeps its other values.
 			</Text>
+			{/* No edits while an update runs: its values are already sent. */}
+			<View pointerEvents={busy ? "none" : "auto"} style={busy ? { opacity: 0.6 } : undefined}>
 			<ParameterForm
 				parameters={request.ask}
 				values={values}
@@ -88,6 +93,7 @@ function ClassicBody({ request, busy, error, onSubmit }: BodyProps) {
 				lockedHint={LOCKED_HINT}
 				onChange={(n, v) => setValues((prev) => ({ ...prev, [n]: v }))}
 			/>
+			</View>
 			{error ? <Text style={styles.error}>{error}</Text> : null}
 			<SubmitButton busy={busy} disabled={false} onPress={submit} />
 		</ScrollView>
@@ -219,6 +225,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 		setAttempted(true);
 		const local = validateParameters(editable, values, request.previous);
 		if (sim.failed || Object.keys(local).length > 0) return;
+		Keyboard.dismiss();
 		onSubmit(Object.entries(edited).map(([name, value]) => ({ name, value })));
 	};
 
@@ -240,6 +247,8 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 					{goneDrops.length > 1 ? "these parameters" : "this parameter"} with these values.
 				</Text>
 			) : null}
+			{/* No edits while an update runs: its values are already sent. */}
+			<View pointerEvents={busy ? "none" : "auto"} style={busy ? { opacity: 0.6 } : undefined}>
 			<ParameterForm
 				parameters={shown}
 				values={values}
@@ -252,6 +261,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 					setDropped((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => k !== n)));
 				}}
 			/>
+			</View>
 			{topErrors.length > 0 ? <Text style={styles.error}>{topErrors.join(" ")}</Text> : null}
 			{evaluated.isError || topErrors.length > 0 ? retry : null}
 			{attempted && Object.keys(fieldErrors).length > 0 ? (
