@@ -265,7 +265,11 @@ export const defaultWorkspaceName = (templateName: string, random = Math.random)
 export type ParameterValues = Record<string, string>;
 
 /** A form field. Dynamic parameters can ask to mask the input (a secret). */
-export type FormParameter = TemplateVersionParameter & { mask_input?: boolean };
+export type FormParameter = TemplateVersionParameter & {
+	mask_input?: boolean;
+	/** The parameter has a validation block (dynamic previews say so). */
+	has_validation?: boolean;
+};
 
 /**
  * Parameters in `ask` that the user cannot fix: immutable ones that already
@@ -384,9 +388,18 @@ export const simulateBuild = async (
 		if (error) errors.set(p.name, error);
 		else if (!p.mutable && before !== undefined && rendered !== before) {
 			errors.set(p.name, "It cannot change after the workspace was created.");
-		} else if (before !== undefined && p.value.valid) {
-			const monotonic = monotonicError(p, rendered, before);
-			if (monotonic) errors.set(p.name, monotonic);
+		} else if (before !== undefined && p.value.valid && monotonicError(p, rendered, before)) {
+			errors.set(p.name, monotonicError(p, rendered, before) as string);
+		} else if (p.required && rendered === "") {
+			// A static preview (a version imported before dynamic previews)
+			// can report a required field as empty without a diagnostic.
+			errors.set(p.name, "Required.");
+		} else {
+			// coderd stores the value as supplied (not normalized), and the
+			// provider checks those bytes when it provisions.
+			const kept = stored.get(p.name);
+			const provider = kept === undefined ? null : providerCheck(previewToParameter(p), kept, before);
+			if (provider) errors.set(p.name, provider);
 		}
 	}
 	const topErrors = errorText(final.diagnostics);
@@ -440,8 +453,7 @@ export const simulateClassicBuild = (
 		const checked = value === "" && !p.required ? (p.default_value ?? "") : value;
 		// coderd checks an empty optional value through its default, but the
 		// provider then gets the stored "" itself and checks it as a value.
-		const error =
-			validateParameter(p, checked, before) ?? (value === "" ? validateParameter(p, "", before, true) : null);
+		const error = validateParameter(p, checked, before) ?? providerCheck(p, value, before);
 		if (error) errors.set(p.name, error);
 		stored.set(p.name, value);
 	}
@@ -615,19 +627,58 @@ const monotonicMessage = (rule: string | null | undefined, value: bigint, previo
 	return null;
 };
 
+const GO_BOOLS = new Set(["1", "t", "T", "TRUE", "true", "True", "0", "f", "F", "FALSE", "false", "False"]);
+
+/**
+ * The Terraform provider's check of a value it gets at provisioning
+ * (coder_parameter ValidateInput): options, the validation block, then the
+ * type. coderd stores values as sent, so this is the check that decides
+ * whether a build that coderd accepted can provision.
+ */
+export const providerCheck = (param: FormParameter, value: string, previous: string | undefined): string | null => {
+	if (param.options.length > 0) {
+		const allowed = new Set(param.options.map((o) => o.value));
+		const chosen = isMultiSelect(param) ? parseListStrict(value) : [value];
+		if (chosen === null || chosen.some((v) => !allowed.has(v))) return "Choose one of the options.";
+	}
+	const hasValidation =
+		param.has_validation ??
+		(!!param.validation_regex ||
+			param.validation_min !== undefined ||
+			param.validation_max !== undefined ||
+			!!param.validation_monotonic);
+	if (hasValidation) {
+		if (param.type === "bool" && value !== "true" && value !== "false") return "Choose true or false.";
+		if (param.type === "string" && param.validation_regex && re2Match(param.validation_regex, value) === false) {
+			return param.validation_error || "The value has the wrong format.";
+		}
+		if (param.type === "number") {
+			const n = atoi(value);
+			if (n === null) return param.validation_error || "Enter a whole number.";
+			if (param.validation_min !== undefined && n < BigInt(param.validation_min)) {
+				return param.validation_error || `Use ${param.validation_min} or more.`;
+			}
+			if (param.validation_max !== undefined && n > BigInt(param.validation_max)) {
+				return param.validation_error || `Use ${param.validation_max} or less.`;
+			}
+			const monotonic = monotonicMessage(param.validation_monotonic, n, previous);
+			if (monotonic) return monotonic;
+		}
+	}
+	if (param.type === "number" && !isGoFloat(value)) return param.validation_error || "Enter a number.";
+	if (param.type === "bool" && !GO_BOOLS.has(value)) return "Choose true or false.";
+	if (isListParameter(param) && parseListStrict(value) === null) return "Enter a list of values.";
+	return null;
+};
+
 /** Returns an error message, or null when the value is valid. */
 export const validateParameter = (
 	param: TemplateVersionParameter,
 	value: string,
 	previous?: string,
-	/**
-	 * Check "" as a value, as the Terraform provider does with a stored
-	 * empty value. Otherwise "" means no value (coderd's check).
-	 */
-	explicit = false,
 ): string | null => {
 	// Like coderd, only "" is no value; "[]" is a list the user chose.
-	if (value === "" && !explicit) return param.required ? "Required." : null;
+	if (value === "") return param.required ? "Required." : null;
 
 	if (param.options.length > 0) {
 		const allowed = new Set(param.options.map((o) => o.value));
@@ -731,6 +782,7 @@ export const previewToParameter = (p: PreviewParameter): FormParameter => {
 	const v = p.validations[0];
 	return {
 		mask_input: p.styling?.mask_input ?? false,
+		has_validation: (p.validations ?? []).length > 0,
 		name: p.name,
 		display_name: p.display_name || undefined,
 		description: p.description,

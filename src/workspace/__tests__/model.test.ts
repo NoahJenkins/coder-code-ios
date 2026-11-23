@@ -397,6 +397,16 @@ describe("simulateBuild", () => {
 			ephemeral: p.ephemeral ?? false,
 			mutable: p.mutable ?? true,
 			diagnostics: p.error ? [{ severity: "error", summary: p.error, detail: "" }] : [],
+			type: "string",
+			form_type: "input",
+			options: [],
+			validations: [],
+			required: false,
+			default_value: { value: "", valid: false },
+			display_name: "",
+			description: "",
+			icon: "",
+			styling: {},
 		}) as never;
 	// mode is ephemeral (default "normal"); size must be "big" when mode is "burst".
 	const evaluate = jest.fn(async (_v: string, inputs: Record<string, string>) => {

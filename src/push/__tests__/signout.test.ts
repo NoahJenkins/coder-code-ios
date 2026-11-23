@@ -272,8 +272,70 @@ describe("sign-out and push registration", () => {
 		void push.registerForPush(client);
 		await new Promise((r) => setTimeout(r, 0));
 		await push.unregisterPush(client);
-		expect(deletes).toEqual(["/api/v2/users/me/push-devices/row-g?generation=7"]);
+		expect(deletes).toEqual(["/api/v2/users/me/push-devices/row-g/registrations/7"]);
 		expect(mockStore.get("coder.push.device.v1")).toBeUndefined();
+	});
+
+	it("deletes a registration that finished during sign-out with its own generation", async () => {
+		mockStore.set("coder.push.device.v1", "row-r");
+		mockStore.set("coder.push.device-generation.v1", "7");
+		let finishPost: (v: unknown) => void = () => undefined;
+		const deletes: string[] = [];
+		const client = fakeClient(
+			(method, path) => {
+				if (method === "POST") return new Promise((resolve) => (finishPost = resolve));
+				deletes.push(path);
+				return Promise.reject(new ApiError(404, "Resource not found"));
+			},
+			"https://late-gen.example.com",
+		);
+		// A launch-time refresh is in flight when the user signs out.
+		void push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 0));
+		const cancel = push.cancelPushRegistration();
+		finishPost({ id: "row-r", generation: 8 });
+		await cancel;
+		await push.unregisterPush(client);
+		expect(deletes).toEqual(
+			expect.arrayContaining([
+				"/api/v2/users/me/push-devices/row-r/registrations/7",
+				"/api/v2/users/me/push-devices/row-r/registrations/8",
+			]),
+		);
+	});
+
+	it("falls back to the ordered DELETE on a replica without the route", async () => {
+		mockStore.set("coder.push.device.v1", "row-old");
+		mockStore.set("coder.push.device-generation.v1", "3");
+		const deletes: string[] = [];
+		const client = fakeClient(
+			(method, path) => {
+				deletes.push(path);
+				return path.includes("/registrations/")
+					? Promise.reject(new ApiError(404, "Route not found."))
+					: Promise.resolve(undefined);
+			},
+			"https://old-replica.example.com",
+		);
+		await push.unregisterPush(client);
+		expect(deletes).toEqual([
+			"/api/v2/users/me/push-devices/row-old/registrations/3",
+			"/api/v2/users/me/push-devices/row-old",
+		]);
+		expect(mockStore.get("coder.push.device.v1")).toBeUndefined();
+	});
+
+	it("lets a registration go ahead of a stalled conditional retry", async () => {
+		mockStore.set(
+			"coder.push.pending-deletes.v1",
+			JSON.stringify([{ baseURL: "https://retry.example.com", deviceId: "row-p", generation: 2 }]),
+		);
+		const client = fakeClient(
+			(method) => (method === "DELETE" ? new Promise(() => undefined) : Promise.resolve({ id: "row-n", generation: 3 })),
+			"https://retry.example.com",
+		);
+		await push.retryPendingDeletes(client, client.baseURL, { waitForConditional: false });
+		expect((await push.registerForPush(client)).status).toBe("registered");
 	});
 
 	it("sends no DELETE when the deployment ID cannot be read", async () => {

@@ -12,6 +12,7 @@ import {
 	initialParameterValues,
 	type ParameterValues,
 	previewToParameter,
+	providerCheck,
 	simulateBuild,
 	toBuildParameters,
 	toValueMap,
@@ -215,17 +216,16 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	// coderd stores an edit as sent, and the provider checks those exact
 	// bytes when it provisions; the server preview can normalize them. So
 	// edits also get the provider's checks locally, on the current rules.
-	const rawErrors =
-		attempted && current
-			? validateParameters(
-					Object.keys(edited).flatMap((n) => {
-						const p = byName.get(n);
-						return p ? [p] : [];
-					}),
-					edited,
-					request.previous,
-				)
-			: {};
+	// The provider's checks on the user's edits as sent (see providerCheck).
+	const editErrors = (): Record<string, string> =>
+		Object.fromEntries(
+			Object.entries(edited).flatMap(([n, v]) => {
+				const p = byName.get(n);
+				const error = p ? providerCheck(p, v, valueOf(baseline, n)) : null;
+				return error ? [[n, error]] : [];
+			}),
+		);
+	const rawErrors = attempted && current ? editErrors() : {};
 	const merged: Record<string, string> = current
 		? {
 				...Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n))),
@@ -239,14 +239,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const submit = () => {
 		if (!current) return;
 		setAttempted(true);
-		const raw = validateParameters(
-			Object.keys(edited).flatMap((n) => {
-				const p = byName.get(n);
-				return p ? [p] : [];
-			}),
-			edited,
-			request.previous,
-		);
+		const raw = editErrors();
 		if (sim.failed || Object.keys(raw).length > 0) return;
 		Keyboard.dismiss();
 		onSubmit(Object.entries(edited).map(([name, value]) => ({ name, value })));
@@ -278,6 +271,7 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 				errors={fieldErrors}
 				locked={locked}
 				lockedHint={LOCKED_HINT}
+				normalize
 				onChange={(n, v) => {
 					setEdited((prev) => ({ ...prev, [n]: v }));
 					// The user edits the field again: the notice no longer applies.

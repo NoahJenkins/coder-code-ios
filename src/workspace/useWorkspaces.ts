@@ -565,6 +565,16 @@ export const useWorkspaceActions = () => {
 				// on the stop's real values, so the user checks them first.
 				const ownStop =
 					form?.stopBuildId === now.latest_build.id && form?.dynamic === isDynamic(now) && !!values;
+				// That stop may still run, or may have failed: keep the form and
+				// its values as they are until it has stopped.
+				if (ownStop && now.latest_build.status !== "stopped") {
+					setParameterRequest((r) => (r ? { ...r, draft: toValueMap(values) } : r));
+					throw new Error(
+						isTransitioning(now.latest_build.status)
+							? "This update's stop is still running. Wait until it finishes, then tap Update workspace again."
+							: `This update's stop ended as "${now.latest_build.status}". Check the workspace, then try again.`,
+					);
+				}
 				const { blockedError } = await check(now, previous, true, ownStop ? toValueMap(values) : undefined);
 				if (ownStop && !blockedError) {
 					throw new Error(

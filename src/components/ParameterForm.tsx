@@ -18,6 +18,7 @@ function Field({
 	error,
 	locked,
 	lockedHint,
+	normalize,
 	onChange,
 }: {
 	param: FormParameter;
@@ -25,6 +26,7 @@ function Field({
 	error?: string;
 	locked: boolean;
 	lockedHint: string;
+	normalize: boolean;
 	onChange: (value: string) => void;
 }) {
 	const label = param.display_name || param.name;
@@ -80,7 +82,7 @@ function Field({
 				onChangeText={(text) =>
 					onChange(
 						JSON.stringify(
-							nfc(text)
+							(normalize ? nfc(text) : text)
 								.split(",")
 								.map((t) => t.trim())
 								.filter(Boolean),
@@ -103,7 +105,7 @@ function Field({
 				value={value}
 				// Composed Unicode (NFC), as HCL reads strings: the preview, coderd,
 				// and the provider then all see the same text.
-				onChangeText={(text) => onChange(nfc(text))}
+				onChangeText={(text) => onChange(normalize ? nfc(text) : text)}
 				// A masked default is a secret too; never show it as a hint.
 				placeholder={param.mask_input ? undefined : param.default_value || undefined}
 				placeholderTextColor={colors.tertiaryLabel}
@@ -153,6 +155,7 @@ export function ParameterForm({
 	errors,
 	locked = new Set(),
 	lockedHint = "Set by the preset.",
+	normalize = false,
 	onChange,
 }: {
 	parameters: readonly FormParameter[];
@@ -162,6 +165,11 @@ export function ParameterForm({
 	locked?: Set<string>;
 	/** Why locked fields cannot change. */
 	lockedHint?: string;
+	/**
+	 * Store typed text in NFC, as HCL reads strings (dynamic templates).
+	 * Classic templates keep text exactly as entered.
+	 */
+	normalize?: boolean;
 	onChange: (name: string, value: string) => void;
 }) {
 	return (
@@ -174,6 +182,7 @@ export function ParameterForm({
 					error={valueOf(errors, p.name)}
 					locked={locked.has(p.name)}
 					lockedHint={lockedHint}
+					normalize={normalize}
 					onChange={(v) => onChange(p.name, v)}
 				/>
 			))}

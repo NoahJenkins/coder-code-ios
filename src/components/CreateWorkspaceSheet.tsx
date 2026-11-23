@@ -38,6 +38,7 @@ import {
 	validateParameters,
 	validateWorkspaceName,
 	hasValue,
+	providerCheck,
 } from "@/workspace/model";
 import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -116,6 +117,9 @@ function DetailsStep({
 	// Null until the user picks; then the default preset applies.
 	const [presetId, setPresetId] = useState<string | null | undefined>(undefined);
 	const [edited, setEdited] = useState<ParameterValues>({});
+	// Free-text fields the user cleared. An option whose value is "" is a
+	// choice, not a clear, so it is not in this set.
+	const [cleared, setCleared] = useState<ReadonlySet<string>>(new Set());
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -131,11 +135,11 @@ function DetailsStep({
 		presetId === undefined
 			? (presets.find((p) => p.Default) ?? null)
 			: (presets.find((p) => p.ID === presetId) ?? null);
-	// What the user chose: preset values win over edits.
-	// A cleared field is absent, so the server resolves its default with
-	// the other values (a default can depend on them). Preset values win.
+	// What the user chose. A cleared free-text field is absent, so the
+	// server resolves its default with the other values (a default can
+	// depend on them). Preset values win.
 	const chosen: ParameterValues = {
-		...Object.fromEntries(Object.entries(edited).filter(([, v]) => v !== "")),
+		...Object.fromEntries(Object.entries(edited).filter(([n, v]) => !(v === "" && cleared.has(n)))),
 		...Object.fromEntries((preset?.Parameters ?? []).map((p) => [p.Name, p.Value])),
 	};
 	const inputs = useDebounced(JSON.stringify(chosen), 300);
@@ -228,9 +232,20 @@ function DetailsStep({
 		const paramErrors = dynamic
 			? {
 					...serverErrors,
-					...validateParameters(
-						parameters.filter((p) => hasValue(chosen, p.name)),
-						chosen,
+					// A static preview (a version imported before dynamic
+					// previews) can report a required field as empty without a
+					// diagnostic.
+					...Object.fromEntries(
+						(evaluated.data?.parameters ?? [])
+							.filter((p) => p.required && !hasValue(chosen, p.name) && (!p.value.valid || p.value.value === ""))
+							.map((p) => [p.name, "Required."]),
+					),
+					...Object.fromEntries(
+						parameters.flatMap((p) => {
+							if (!hasValue(chosen, p.name)) return [];
+							const error = providerCheck(p, chosen[p.name], undefined);
+							return error ? [[p.name, error]] : [];
+						}),
 					),
 				}
 			: validateParameters(parameters, values);
@@ -347,9 +362,17 @@ function DetailsStep({
 						// was saved.
 						errors={redact({ ...shownServerErrors, ...errors })}
 						locked={locked}
+						normalize={dynamic}
 						onChange={(n, v) => {
 							selection.current += 1;
 							setEdited((prev) => ({ ...prev, [n]: v }));
+							const isText = (parameters.find((p) => p.name === n)?.options.length ?? 0) === 0;
+							setCleared((prev) => {
+								const next = new Set(prev);
+								if (v === "" && isText) next.add(n);
+								else next.delete(n);
+								return next;
+							});
 							setErrors((prev) => {
 								const { [n]: _removed, ...rest } = prev;
 								return rest;

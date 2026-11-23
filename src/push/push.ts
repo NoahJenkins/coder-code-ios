@@ -157,8 +157,14 @@ const serialPost = <T,>(key: string, request: () => Promise<T>): Promise<T> => {
  */
 const serialDelete = async (client: CoderClient, deviceId: string, generation?: number): Promise<boolean> => {
 	if (typeof generation === "number") {
-		await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${deviceId}?generation=${generation}`);
-		return true;
+		try {
+			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${deviceId}/registrations/${generation}`);
+			return true;
+		} catch (err) {
+			// A replica without the route (during a rolling upgrade) answers
+			// "Route not found": fall back to the ordered DELETE below.
+			if (!(err instanceof ApiError && err.status === 404 && err.message === "Route not found.")) throw err;
+		}
 	}
 	const key = await deploymentKey(client);
 	if (!key) return false;
@@ -317,25 +323,30 @@ const registerOnce = async (
  */
 export const unregisterPush = async (client: CoderClient): Promise<void> => {
 	const id = await SecureStore.getItemAsync(DEVICE_KEY);
-	if (!id) return;
 	const generation = await savedGeneration();
-	const work = (async () => {
-		try {
-			return await serialDelete(client, id, generation);
-		} catch (err) {
-			// Already gone counts as done.
-			return err instanceof ApiError && err.status === 404;
-		}
-	})();
+	const deleteSaved = id
+		? (async () => {
+				try {
+					return await serialDelete(client, id, generation);
+				} catch (err) {
+					// Already gone counts as done.
+					return err instanceof ApiError && err.status === 404;
+				}
+			})()
+		: Promise.resolve(false);
+	// A registration that finished while sign-out waited for it queued its
+	// own row (with its generation): delete it now, while this session can
+	// still authenticate.
+	const pending = retryPendingDeletes(client, client.baseURL).catch(() => undefined);
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const slow = new Promise<false>((resolve) => {
 		timer = setTimeout(() => resolve(false), DELETE_WAIT_MS);
 	});
-	const done = await Promise.race([work, slow]);
+	const [done] = await Promise.race([Promise.all([deleteSaved, pending]), slow.then(() => [false] as const)]);
 	clearTimeout(timer);
 	// Not done in time (or not sent): the saved ID stays, so sign-out keeps
 	// a pending delete. A DELETE that finishes later changes nothing here.
-	if (done) await clearDeviceId(id);
+	if (id && done) await clearDeviceId(id);
 };
 
 /**
@@ -367,25 +378,44 @@ export const forgetPushOnDevice = async (baseURL: string | null): Promise<void> 
  * not finish. A delete that the server refuses (the row belongs to another
  * user, or is gone) is dropped: only that user could remove it.
  */
-export const retryPendingDeletes = async (client: CoderClient, baseURL: string): Promise<void> => {
+export const retryPendingDeletes = async (
+	client: CoderClient,
+	baseURL: string,
+	options: { waitForConditional?: boolean } = { waitForConditional: true },
+): Promise<void> => {
 	const mine = (await withQueue(readPending)).filter((p) => p.baseURL === baseURL);
-	const resolved: PendingDelete[] = [];
-	for (const p of mine) {
-		try {
-			// Not sent without the deployment ID: keep it for the next try.
-			if (await serialDelete(client, p.deviceId, p.generation)) resolved.push(p);
-		} catch (err) {
-			// Drop the entry only when the row is gone or belongs to another
-			// account (404). Keep it on network, auth, and server errors.
-			if (err instanceof ApiError && err.status === 404) resolved.push(p);
-		}
+	const settle = async (entries: PendingDelete[]) => {
+		const resolved: PendingDelete[] = [];
+		await Promise.all(
+			entries.map(async (p) => {
+				try {
+					// Not sent without the deployment ID: keep it for the next try.
+					if (await serialDelete(client, p.deviceId, p.generation)) resolved.push(p);
+				} catch (err) {
+					// Drop the entry only when the row is gone or belongs to
+					// another account (404). Keep it on network, auth, and server
+					// errors.
+					if (err instanceof ApiError && err.status === 404) resolved.push(p);
+				}
+			}),
+		);
+		if (resolved.length === 0) return;
+		// Remove only what this retry resolved, from the queue as it is now.
+		await withQueue(async () => {
+			const now = await readPending();
+			await writePending(now.filter((e) => !resolved.some((r) => samePending(r, e))));
+		}).catch(() => undefined);
+	};
+	// A DELETE with a generation cannot remove a newer registration, so a
+	// registration need not wait for it (a stalled one would hold it up).
+	// A DELETE without one is ordered with the registration POSTs anyway.
+	const conditional = settle(mine.filter((p) => typeof p.generation === "number"));
+	const legacy = settle(mine.filter((p) => typeof p.generation !== "number"));
+	if (options.waitForConditional) await Promise.all([conditional, legacy]);
+	else {
+		void conditional.catch(() => undefined);
+		await legacy;
 	}
-	if (resolved.length === 0) return;
-	// Remove only what this retry resolved, from the queue as it is now.
-	await withQueue(async () => {
-		const now = await readPending();
-		await writePending(now.filter((e) => !resolved.some((r) => samePending(r, e))));
-	}).catch(() => undefined);
 };
 
 /** Reads the chat ID from a notification sent by coderd/apnspush. */
