@@ -5,7 +5,7 @@ import { useEffect, useRef } from "react";
 import { useClient } from "@/auth/session";
 import { useSplit } from "@/layout/split";
 
-import { chatIdFromNotification, registerForPush, retryPendingDeletes } from "./push";
+import { chatIdFromNotification, pushGeneration, registerForPush, retryPendingDeletes } from "./push";
 
 /**
  * Registers for push after sign-in, opens the chat when the user taps a
@@ -37,9 +37,12 @@ export const usePushNotifications = () => {
 
 	useEffect(() => {
 		let cancelled = false;
+		// Read now: a sign-out during the retry below changes the generation,
+		// and the registration then stops.
+		const startGeneration = pushGeneration();
 		void (async () => {
 			await retryPendingDeletes(client, client.baseURL).catch(() => undefined);
-			if (!cancelled) await registerForPush(client, () => cancelled);
+			if (!cancelled) await registerForPush(client, () => cancelled, startGeneration);
 		})().catch(() => {
 			// Push is optional. The app works without it.
 		});

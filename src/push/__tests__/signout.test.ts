@@ -86,4 +86,16 @@ describe("sign-out and push registration", () => {
 			{ baseURL: "https://b", deviceId: "other-deployment" },
 		]);
 	});
+
+	it("stops a registration that starts after sign-out began", async () => {
+		const client = fakeClient(async () => ({ id: "late-row" }));
+		// The session started, then a pending-delete retry ran ...
+		const startGeneration = push.pushGeneration();
+		// ... and sign-out began before the retry finished.
+		await push.cancelPushRegistration();
+		const result = await push.registerForPush(client, () => false, startGeneration);
+		expect(result.status).toBe("unavailable");
+		expect(client.request).not.toHaveBeenCalled();
+		expect(mockStore.has("coder.push.device.v1")).toBe(false);
+	});
 });

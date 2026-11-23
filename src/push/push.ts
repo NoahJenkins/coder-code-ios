@@ -72,8 +72,23 @@ const apnsEnvironment = async (): Promise<"sandbox" | "production"> => {
  */
 let current: { cancelled: boolean; done: Promise<unknown> } | null = null;
 
-/** Stops a running registration and waits until it has settled. */
+/**
+ * Increments at every sign-out. A registration started under an older
+ * generation stops, even one that starts after the sign-out began (for
+ * example after a pending-delete retry that was still running).
+ */
+let generation = 0;
+
+/** The generation to pass to `registerForPush`, read when the session starts. */
+export const pushGeneration = (): number => generation;
+
+/**
+ * Closes registration for the ending session, then waits for a running
+ * registration to settle. The generation changes before the first await, so
+ * nothing can start registering in between.
+ */
 export const cancelPushRegistration = async (): Promise<void> => {
+	generation++;
 	const running = current;
 	if (!running) return;
 	running.cancelled = true;
@@ -84,9 +99,11 @@ export const registerForPush = (
 	client: CoderClient,
 	/** True after the session ended; registration then stops. */
 	cancelled: () => boolean = () => false,
+	/** The session's generation (`pushGeneration()` when it started). */
+	startGeneration: number = generation,
 ): Promise<PushRegistration> => {
 	const run: { cancelled: boolean; done: Promise<unknown> } = { cancelled: false, done: Promise.resolve() };
-	const isCancelled = () => run.cancelled || cancelled();
+	const isCancelled = () => run.cancelled || cancelled() || startGeneration !== generation;
 	const done = registerOnce(client, isCancelled).finally(() => {
 		if (current === run) current = null;
 	});
