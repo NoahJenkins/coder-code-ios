@@ -288,7 +288,7 @@ export function NewChatSheet({
 							<View style={styles.switchRow}>
 								<View style={styles.switchText}>
 									<Text style={styles.switchLabel}>Plan mode</Text>
-									<Text style={styles.hint}>{"The agent follows the deployment's plan mode instructions until you turn it off."}</Text>
+									<Text style={styles.hint}>{"The agent follows the deployment's plan mode instructions. In this app you can set it only when you start a chat."}</Text>
 								</View>
 								<Switch value={planMode} onValueChange={setPlanMode} accessibilityLabel="Plan mode" />
 							</View>
