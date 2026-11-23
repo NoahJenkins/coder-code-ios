@@ -6,7 +6,7 @@ import { APPEARANCE_LABELS, type AppearancePreference, useAppearancePreference }
 import { useClient, useSession } from "@/auth/session";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { type Section, useSplit } from "@/layout/split";
-import { unregisterPush } from "@/push/push";
+import { cancelPushRegistration, unregisterPush } from "@/push/push";
 import { colors, space } from "@/theme";
 
 import { ChatListBody } from "./ChatList";
@@ -118,7 +118,14 @@ export function Sidebar() {
 					<SymbolView name="circle.lefthalf.filled" size={20} tintColor={colors.tint} />
 				</Pressable>
 				<Pressable
-					onPress={() => void unregisterPush(client).finally(() => void signOut())}
+					onPress={() =>
+						void (async () => {
+							// Settle a running registration first, so its row is
+							// the one deleted.
+							await cancelPushRegistration();
+							await unregisterPush(client);
+						})().finally(() => void signOut())
+					}
 					accessibilityRole="button"
 					hitSlop={8}
 				>

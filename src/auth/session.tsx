@@ -14,7 +14,7 @@ import {
 import { getMe } from "@/api/chats";
 import { ApiError, CoderClient } from "@/api/client";
 import type { User } from "@/api/typesGenerated";
-import { forgetPushOnDevice } from "@/push/push";
+import { cancelPushRegistration, forgetPushOnDevice } from "@/push/push";
 
 import {
 	authorize,
@@ -163,6 +163,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 	const nextId = useRef(1);
 
 	const signOut = useCallback(async () => {
+		// Stop a push registration that is running, and wait for it, so it
+		// cannot save a device row after the cleanup below.
+		await cancelPushRegistration();
 		const baseURL = liveRef.current?.baseURL ?? null;
 		liveRef.current?.end();
 		liveRef.current = null;

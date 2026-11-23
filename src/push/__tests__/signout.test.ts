@@ -1,0 +1,89 @@
+/// <reference types="jest" />
+import { ApiError, type CoderClient } from "@/api/client";
+
+const mockStore = new Map<string, string>();
+
+jest.mock("expo-secure-store", () => ({
+	getItemAsync: jest.fn(async (k: string) => mockStore.get(k) ?? null),
+	setItemAsync: jest.fn(async (k: string, v: string) => {
+		mockStore.set(k, v);
+	}),
+	deleteItemAsync: jest.fn(async (k: string) => {
+		mockStore.delete(k);
+	}),
+}));
+
+jest.mock("expo-notifications", () => ({
+	getPermissionsAsync: jest.fn(async () => ({ status: "granted", canAskAgain: false })),
+	requestPermissionsAsync: jest.fn(),
+	getDevicePushTokenAsync: jest.fn(async () => ({ data: "ab".repeat(32) })),
+	unregisterForNotificationsAsync: jest.fn(async () => undefined),
+}));
+
+jest.mock("expo-application", () => ({
+	applicationId: "com.example.app",
+	getIosPushNotificationServiceEnvironmentAsync: jest.fn(async () => "development"),
+}));
+
+// Imported after the mocks.
+const push = jest.requireActual<typeof import("../push")>("../push");
+
+const fakeClient = (handler: (method: string, path: string) => Promise<unknown>) =>
+	({ request: jest.fn((method: string, path: string) => handler(method, path)) }) as unknown as CoderClient;
+
+beforeEach(() => mockStore.clear());
+
+describe("sign-out and push registration", () => {
+	it("waits for an in-flight registration, then queues its row for deletion", async () => {
+		let finishPost: (v: unknown) => void = () => undefined;
+		const client = fakeClient((method) =>
+			method === "POST" ? new Promise((resolve) => (finishPost = resolve)) : Promise.resolve(undefined),
+		);
+
+		const registration = push.registerForPush(client);
+		// Let the registration reach its POST.
+		await new Promise((r) => setTimeout(r, 0));
+
+		let cancelled = false;
+		const cancel = push.cancelPushRegistration().then(() => {
+			cancelled = true;
+		});
+		await new Promise((r) => setTimeout(r, 0));
+		// Sign-out must not continue while the POST is still running.
+		expect(cancelled).toBe(false);
+
+		finishPost({ id: "row-1" });
+		await registration;
+		await cancel;
+		expect(cancelled).toBe(true);
+
+		// The row that the late POST saved is queued, not lost.
+		await push.forgetPushOnDevice("https://coder.example.com");
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://coder.example.com", deviceId: "row-1" },
+		]);
+	});
+
+	it("keeps pending deletes on server errors and drops them on 404", async () => {
+		mockStore.set(
+			"coder.push.pending-deletes.v1",
+			JSON.stringify([
+				{ baseURL: "https://a", deviceId: "server-error" },
+				{ baseURL: "https://a", deviceId: "gone" },
+				{ baseURL: "https://a", deviceId: "deleted" },
+				{ baseURL: "https://b", deviceId: "other-deployment" },
+			]),
+		);
+		const client = fakeClient(async (_method, path) => {
+			if (path.endsWith("server-error")) throw new ApiError(500, "db down");
+			if (path.endsWith("gone")) throw new ApiError(404, "not found");
+			return undefined;
+		});
+
+		await push.retryPendingDeletes(client, "https://a");
+		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
+			{ baseURL: "https://a", deviceId: "server-error" },
+			{ baseURL: "https://b", deviceId: "other-deployment" },
+		]);
+	});
+});

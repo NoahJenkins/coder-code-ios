@@ -65,10 +65,39 @@ const apnsEnvironment = async (): Promise<"sandbox" | "production"> => {
  * Asks for permission (once), gets the APNs token, and registers it. Safe to
  * call on every launch: the server updates the existing row.
  */
-export const registerForPush = async (
+/**
+ * The registration that is running now, if any. Sign-out cancels it and
+ * waits for it before it cleans up, so a registration cannot finish (and
+ * save a device row) after the cleanup ran.
+ */
+let current: { cancelled: boolean; done: Promise<unknown> } | null = null;
+
+/** Stops a running registration and waits until it has settled. */
+export const cancelPushRegistration = async (): Promise<void> => {
+	const running = current;
+	if (!running) return;
+	running.cancelled = true;
+	await running.done.catch(() => undefined);
+};
+
+export const registerForPush = (
 	client: CoderClient,
 	/** True after the session ended; registration then stops. */
 	cancelled: () => boolean = () => false,
+): Promise<PushRegistration> => {
+	const run: { cancelled: boolean; done: Promise<unknown> } = { cancelled: false, done: Promise.resolve() };
+	const isCancelled = () => run.cancelled || cancelled();
+	const done = registerOnce(client, isCancelled).finally(() => {
+		if (current === run) current = null;
+	});
+	run.done = done;
+	current = run;
+	return done;
+};
+
+const registerOnce = async (
+	client: CoderClient,
+	cancelled: () => boolean,
 ): Promise<PushRegistration> => {
 	let permission = await Notifications.getPermissionsAsync();
 	if (permission.status !== "granted" && permission.canAskAgain) {
@@ -162,7 +191,9 @@ export const retryPendingDeletes = async (client: CoderClient, baseURL: string):
 		try {
 			await client.request<void>("DELETE", `/api/v2/users/me/push-devices/${p.deviceId}`);
 		} catch (err) {
-			if (!(err instanceof ApiError)) keep.push(p);
+			// Drop the entry only when the row is gone or belongs to another
+			// account (404). Keep it on network, auth, and server errors.
+			if (!(err instanceof ApiError && err.status === 404)) keep.push(p);
 		}
 	}
 	await writePending(keep).catch(() => undefined);
