@@ -64,6 +64,24 @@ function SignedInLayout() {
 	);
 }
 
+/**
+ * Everything that belongs to one signed-in session: its query cache and the
+ * signed-in screens. It mounts again for every sign-in (keyed by the session
+ * ID), so no data, socket, or pending operation outlives its session.
+ */
+function SessionScope() {
+	const [queryClient] = useState(
+		() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, retry: 1 } } }),
+	);
+	return (
+		<QueryClientProvider client={queryClient}>
+			<SplitProvider>
+				<SignedInLayout />
+			</SplitProvider>
+		</QueryClientProvider>
+	);
+}
+
 function Root() {
 	const { state } = useSession();
 
@@ -73,25 +91,16 @@ function Root() {
 
 	if (state.status === "loading") return null;
 	if (state.status === "signedOut") return <SignInScreen />;
-	return (
-		<SplitProvider>
-			<SignedInLayout />
-		</SplitProvider>
-	);
+	return <SessionScope key={state.id} />;
 }
 
 export default function RootLayout() {
-	const [queryClient] = useState(
-		() => new QueryClient({ defaultOptions: { queries: { staleTime: 10_000, retry: 1 } } }),
-	);
 	return (
 		<SafeAreaProvider>
-			<QueryClientProvider client={queryClient}>
-				<SessionProvider>
-					<StatusBar style="auto" />
-					<Root />
-				</SessionProvider>
-			</QueryClientProvider>
+			<SessionProvider>
+				<StatusBar style="auto" />
+				<Root />
+			</SessionProvider>
 		</SafeAreaProvider>
 	);
 }

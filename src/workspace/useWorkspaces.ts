@@ -26,6 +26,7 @@ import {
 import { useClient } from "@/auth/session";
 
 import {
+	isOlderWorkspace,
 	isTransitioning,
 	parametersToAsk,
 	startVersionId,
@@ -41,12 +42,20 @@ export const mergeWorkspace = (list: WorkspacesResponse, ws: Workspace): Workspa
 		const workspaces = list.workspaces.filter((w) => w.id !== ws.id);
 		return { ...list, workspaces, count: workspaces.length };
 	}
-	return { ...list, workspaces: list.workspaces.map((w) => (w.id === ws.id ? ws : w)) };
+	return {
+		...list,
+		workspaces: list.workspaces.map((w) => (w.id === ws.id && !isOlderWorkspace(ws, w) ? ws : w)),
+	};
 };
 
-/** Writes a fresh workspace to its own cache entry and to the list. */
+/**
+ * Writes a fresh workspace to its own cache entry and to the list. An older
+ * snapshot (for example a slow REST response after a watch event) is ignored.
+ */
 export const storeWorkspace = (queryClient: QueryClient, ws: Workspace) => {
-	queryClient.setQueryData(workspaceQueryKey(ws.id), ws);
+	queryClient.setQueryData<Workspace>(workspaceQueryKey(ws.id), (prev) =>
+		prev && isOlderWorkspace(ws, prev) ? prev : ws,
+	);
 	queryClient.setQueryData<WorkspacesResponse>(workspacesQueryKey, (prev) =>
 		prev ? mergeWorkspace(prev, ws) : prev,
 	);
@@ -76,7 +85,14 @@ export const useWorkspace = (workspaceId: string) => {
 
 	const query = useQuery({
 		queryKey: workspaceQueryKey(workspaceId),
-		queryFn: ({ signal }) => getWorkspace(client, workspaceId, signal),
+		queryFn: async ({ signal }) => {
+			const fresh = await getWorkspace(client, workspaceId, signal);
+			// The watch socket can deliver a newer state while this request runs.
+			const cached = queryClient.getQueryData<Workspace>(workspaceQueryKey(workspaceId));
+			return cached && isOlderWorkspace(fresh, cached) ? cached : fresh;
+		},
+		// A backstop for missed watch events while a build runs.
+		refetchInterval: (q) => (q.state.data && isTransitioning(q.state.data.latest_build.status) ? 5_000 : false),
 		initialData: () =>
 			queryClient
 				.getQueryData<WorkspacesResponse>(workspacesQueryKey)
@@ -162,11 +178,18 @@ export const useBuildLogs = (build: WorkspaceBuild | undefined, enabled: boolean
 	return { logs, error, streaming: active && enabled };
 };
 
-/** Polls until the latest build is no longer running. */
-const waitForBuild = async (client: CoderClient, workspaceId: string): Promise<Workspace> => {
+/**
+ * Polls until `build` is no longer running. Fails if another build replaced
+ * it (for example a stop or start from another client), so a restart never
+ * continues after a build it did not start.
+ */
+const waitForBuild = async (client: CoderClient, workspaceId: string, build: WorkspaceBuild): Promise<Workspace> => {
 	const deadline = Date.now() + 15 * 60_000;
 	for (;;) {
 		const ws = await getWorkspace(client, workspaceId);
+		if (ws.latest_build.id !== build.id) {
+			throw new Error("Another build started on this workspace. Check it, then try again.");
+		}
 		if (!isTransitioning(ws.latest_build.status)) return ws;
 		if (Date.now() > deadline) throw new Error("The build did not finish in 15 minutes.");
 		await new Promise((r) => setTimeout(r, 1_500));
@@ -208,9 +231,9 @@ export const useWorkspaceActions = () => {
 	const stopAndWait = useCallback(
 		async (ws: Workspace) => {
 			if (ws.latest_build.status !== "running") return;
-			await createWorkspaceBuild(client, ws.id, { transition: "stop" });
+			const stop = await createWorkspaceBuild(client, ws.id, { transition: "stop" });
 			void refresh(ws.id);
-			const stopped = await waitForBuild(client, ws.id);
+			const stopped = await waitForBuild(client, ws.id, stop);
 			if (stopped.latest_build.status !== "stopped") {
 				throw new Error(`The stop build ended as "${stopped.latest_build.status}".`);
 			}
@@ -227,6 +250,8 @@ export const useWorkspaceActions = () => {
 				getRichParameters(client, targetVersion),
 				getBuildParameters(client, ws.latest_build.id),
 			]);
+			// Check every value the new version needs before anything stops
+			// the workspace.
 			if (!values) {
 				const ask = parametersToAsk(parameters, previous);
 				if (ask.length > 0) {
@@ -242,16 +267,16 @@ export const useWorkspaceActions = () => {
 					rich_parameter_values: values ?? [],
 				});
 			} catch (err) {
-				if (err instanceof ApiError && err.status === 400 && err.validations.length > 0) {
+				if (err instanceof ApiError && err.status === 400) {
+					// Field errors name the parameters. Classic templates can
+					// fail without them; then offer every changeable parameter.
 					const rejected = err.validations.map((v) => v.field);
-					setParameterRequest({
-						workspace: ws,
-						versionId: targetVersion,
-						parameters,
-						ask: parametersToAsk(parameters, previous, rejected),
-						previous,
-					});
-					throw new Error("Some parameters need new values.");
+					const ask =
+						rejected.length > 0
+							? parametersToAsk(parameters, previous, rejected)
+							: parameters.filter((p) => p.mutable && !p.ephemeral);
+					setParameterRequest({ workspace: ws, versionId: targetVersion, parameters, ask, previous });
+					throw new Error(`The new version did not accept the parameters: ${err.message}`);
 				}
 				throw err;
 			}
@@ -294,7 +319,18 @@ export const useWorkspaceActions = () => {
 						await activateWorkspace(client, ws.id);
 						break;
 					case "cancel":
-						await cancelWorkspaceBuild(client, ws.latest_build.id);
+						try {
+							await cancelWorkspaceBuild(
+								client,
+								ws.latest_build.id,
+								ws.latest_build.job.status === "pending" ? "pending" : undefined,
+							);
+						} catch (err) {
+							if (err instanceof ApiError && err.status === 412) {
+								throw new Error("The build started before the cancel arrived.");
+							}
+							throw err;
+						}
 						break;
 					case "delete":
 						await createWorkspaceBuild(client, ws.id, { transition: "delete" });

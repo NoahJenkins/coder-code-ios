@@ -23,6 +23,7 @@ import {
 	ACTION_LABELS,
 	agentStatusLabel,
 	appHref,
+	isFailedDelete,
 	terminalHref,
 	workspaceAbilities,
 	workspaceAgents,
@@ -360,7 +361,9 @@ export function WorkspaceDetail({ workspaceId }: { workspaceId: string }) {
 							{actions.pending === "delete" ? (
 								<ActivityIndicator />
 							) : (
-								<Text style={styles.deleteText}>Delete workspace…</Text>
+								<Text style={styles.deleteText}>
+									{isFailedDelete(workspace) ? "Retry delete…" : "Delete workspace…"}
+								</Text>
 							)}
 						</Pressable>
 					</Section>

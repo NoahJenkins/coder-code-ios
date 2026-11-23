@@ -1,5 +1,5 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import {
 	ActivityIndicator,
 	KeyboardAvoidingView,
@@ -14,8 +14,14 @@ import {
 
 import { ApiError } from "@/api/client";
 import type { Preset, Template } from "@/api/typesGenerated";
-import { createWorkspace, getPresets, getRichParameters, listTemplates } from "@/api/workspaces";
-import { useClient } from "@/auth/session";
+import {
+	createWorkspace,
+	evaluateDynamicParameters,
+	getPresets,
+	getRichParameters,
+	listTemplates,
+} from "@/api/workspaces";
+import { useClient, useSession } from "@/auth/session";
 import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
 import {
@@ -23,6 +29,8 @@ import {
 	initialParameterValues,
 	type ParameterValues,
 	presetParameterNames,
+	previewErrors,
+	previewToParameter,
 	toBuildParameters,
 	validateParameters,
 	validateWorkspaceName,
@@ -63,6 +71,16 @@ function TemplateStep({ onPick }: { onPick: (t: Template) => void }) {
 	);
 }
 
+/** The value, after it has stayed the same for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+	const [settled, setSettled] = useState(value);
+	useEffect(() => {
+		const timer = setTimeout(() => setSettled(value), ms);
+		return () => clearTimeout(timer);
+	}, [value, ms]);
+	return settled;
+}
+
 function DetailsStep({
 	template,
 	onCreated,
@@ -71,13 +89,20 @@ function DetailsStep({
 	onCreated: (workspaceId: string) => void;
 }) {
 	const client = useClient();
+	const { state } = useSession();
+	const ownerId = state.status === "signedIn" ? state.user?.id : undefined;
 	const queryClient = useQueryClient();
+	// The form and the create request use this one version, even if an admin
+	// promotes another version meanwhile.
 	const versionId = template.active_version_id;
+	// Dynamic-parameter templates can add or change parameters from other
+	// values, so the form asks the server again as values change.
+	const dynamic = !template.use_classic_parameter_flow;
 	const form = useQuery({
 		queryKey: ["template-form", versionId],
 		queryFn: async () => {
 			const [parameters, presets] = await Promise.all([
-				getRichParameters(client, versionId),
+				dynamic ? Promise.resolve([]) : getRichParameters(client, versionId),
 				getPresets(client, versionId),
 			]);
 			return { parameters, presets };
@@ -92,25 +117,49 @@ function DetailsStep({
 	const [errors, setErrors] = useState<Record<string, string>>({});
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	// Show the server's errors for a field only after the user changed it or
+	// tried to create, not on a fresh form.
+	const [attempted, setAttempted] = useState(false);
 
-	if (form.isLoading) return <ActivityIndicator style={styles.spinner} />;
-	if (form.error || !form.data) {
-		return <Text style={styles.error}>{(form.error as Error | null)?.message ?? "The template did not load."}</Text>;
-	}
-
-	const { parameters, presets } = form.data;
+	const presets = form.data?.presets ?? [];
 	const preset: Preset | null =
 		presetId === undefined
 			? (presets.find((p) => p.Default) ?? null)
 			: (presets.find((p) => p.ID === presetId) ?? null);
+	// What the user chose: preset values win over edits.
+	const chosen: ParameterValues = { ...edited };
+	for (const p of preset?.Parameters ?? []) chosen[p.Name] = p.Value;
+	const inputs = useDebounced(JSON.stringify(chosen), 300);
+
+	const evaluated = useQuery({
+		queryKey: ["dynamic-parameters", versionId, inputs],
+		queryFn: ({ signal }) =>
+			evaluateDynamicParameters(client, versionId, JSON.parse(inputs) as ParameterValues, ownerId, signal),
+		enabled: dynamic && form.isSuccess,
+		placeholderData: keepPreviousData,
+	});
+
+	const loading = form.isLoading || (dynamic && evaluated.isLoading);
+	const loadError = form.error ?? (dynamic ? evaluated.error : null);
+	if (loading) return <ActivityIndicator style={styles.spinner} />;
+	if (loadError || !form.data || (dynamic && !evaluated.data)) {
+		return <Text style={styles.error}>{(loadError as Error | null)?.message ?? "The template did not load."}</Text>;
+	}
+
+	const parameters = dynamic
+		? (evaluated.data?.parameters ?? []).map(previewToParameter)
+		: form.data.parameters;
+	const serverErrors = dynamic ? previewErrors(evaluated.data?.parameters ?? []) : {};
+	const shownServerErrors = Object.fromEntries(
+		Object.entries(serverErrors).filter(([n]) => attempted || n in edited),
+	);
 	const locked = presetParameterNames(preset);
-	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...edited };
-	// Preset values always win over edits.
-	for (const p of preset?.Parameters ?? []) values[p.Name] = p.Value;
+	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...chosen };
 
 	const submit = async () => {
+		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
-		const paramErrors = validateParameters(parameters, values);
+		const paramErrors = { ...serverErrors, ...validateParameters(parameters, values) };
 		setNameError(nameErr);
 		setErrors(paramErrors);
 		setError(null);
@@ -121,7 +170,7 @@ function DetailsStep({
 		setBusy(true);
 		try {
 			const ws = await createWorkspace(client, {
-				template_id: template.id,
+				template_version_id: versionId,
 				name,
 				rich_parameter_values: toBuildParameters(parameters, values),
 				template_version_preset_id: preset?.ID,
@@ -182,7 +231,7 @@ function DetailsStep({
 					<ParameterForm
 						parameters={parameters}
 						values={values}
-						errors={errors}
+						errors={{ ...shownServerErrors, ...errors }}
 						locked={locked}
 						onChange={(n, v) => {
 							setEdited((prev) => ({ ...prev, [n]: v }));

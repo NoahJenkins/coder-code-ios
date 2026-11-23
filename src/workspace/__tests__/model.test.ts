@@ -208,3 +208,61 @@ describe("mergeWorkspace", () => {
 		expect(removed.count).toBe(1);
 	});
 });
+
+describe("review fixes", () => {
+	const {
+		isOlderWorkspace,
+		parametersToAsk: ask,
+		previewToParameter,
+		previewErrors,
+		workspaceAbilities: abilities,
+	} = jest.requireActual<typeof import("../model")>("../model");
+
+	it("never offers one-tap retry for a failed delete", () => {
+		const ws = workspace("failed", {
+			latest_build: { status: "failed", transition: "delete", template_version_id: "v1", resources: [] },
+		} as never);
+		expect(abilities(ws).actions).toEqual([]);
+		expect(abilities(ws).canDelete).toBe(true);
+	});
+
+	it("treats an earlier build or an earlier update as older", () => {
+		const at = (n: number, updated: string) =>
+			({ latest_build: { build_number: n, updated_at: updated } }) as unknown as Workspace;
+		expect(isOlderWorkspace(at(3, "2026-01-01T00:00:02Z"), at(4, "2026-01-01T00:00:01Z"))).toBe(true);
+		expect(isOlderWorkspace(at(4, "2026-01-01T00:00:01Z"), at(4, "2026-01-01T00:00:02Z"))).toBe(true);
+		// Equal snapshots are current: fields like `outdated` change without a build.
+		expect(isOlderWorkspace(at(4, "2026-01-01T00:00:02Z"), at(4, "2026-01-01T00:00:02Z"))).toBe(false);
+	});
+
+	it("asks again for a current value the new version rejects", () => {
+		const region = param({ name: "region", options: [{ value: "us" } as never] });
+		expect(ask([region], [{ name: "region", value: "eu" }]).map((p) => p.name)).toEqual(["region"]);
+		expect(ask([region], [{ name: "region", value: "us" }])).toEqual([]);
+	});
+
+	it("converts dynamic parameters and their errors", () => {
+		const preview = {
+			name: "ides",
+			display_name: "IDEs",
+			description: "Pick IDEs",
+			type: "list(string)",
+			form_type: "multi-select",
+			mutable: true,
+			default_value: { value: "[]", valid: true },
+			icon: "",
+			options: [{ name: "GoLand", description: "", value: { value: "GO", valid: true }, icon: "" }],
+			validations: [],
+			required: true,
+			order: 1,
+			ephemeral: false,
+			value: { value: "[]", valid: true },
+			diagnostics: [{ severity: "error", summary: "Required", detail: "Pick at least one.", extra: {} }],
+			styling: {},
+		} as never;
+		const p = previewToParameter(preview);
+		expect(p.options[0].value).toBe("GO");
+		expect(p.default_value).toBe("[]");
+		expect(previewErrors([preview])).toEqual({ ides: "Pick at least one." });
+	});
+});

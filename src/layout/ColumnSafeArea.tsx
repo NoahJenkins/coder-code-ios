@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { type StyleProp, StyleSheet, View, type ViewStyle } from "react-native";
-import { SafeAreaView as WindowSafeAreaView } from "react-native-safe-area-context";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SafeAreaView as ColumnSafeAreaView } from "react-native-screens/experimental";
 
 import { useLayoutClass } from "./useLayoutClass";
@@ -17,6 +17,10 @@ type Edge = "top" | "right" | "bottom" | "left";
  * - One-column layout (outer display): the column fills the window, but a
  *   pushed column reports no inset for the camera strip. The window insets
  *   are correct there.
+ *
+ * The component tree is the same in both layouts; only props change. A fold
+ * therefore does not remount the column, so its state (a half-filled form, a
+ * scroll position) survives.
  */
 export function ColumnSafeArea({
 	edges,
@@ -27,20 +31,24 @@ export function ColumnSafeArea({
 	style?: StyleProp<ViewStyle>;
 	children: ReactNode;
 }) {
-	const layout = useLayoutClass();
-	if (layout === "compact") {
-		return (
-			<WindowSafeAreaView edges={edges} style={style}>
-				{children}
-			</WindowSafeAreaView>
-		);
-	}
-	const record = Object.fromEntries(edges.map((e) => [e, true])) as Partial<Record<Edge, boolean>>;
+	const compact = useLayoutClass() === "compact";
+	const insets = useSafeAreaInsets();
+	const columnEdges = compact
+		? {}
+		: (Object.fromEntries(edges.map((e) => [e, true])) as Partial<Record<Edge, boolean>>);
+	const windowPadding: ViewStyle | null = compact
+		? {
+				paddingTop: edges.includes("top") ? insets.top : 0,
+				paddingRight: edges.includes("right") ? insets.right : 0,
+				paddingBottom: edges.includes("bottom") ? insets.bottom : 0,
+				paddingLeft: edges.includes("left") ? insets.left : 0,
+			}
+		: null;
 	// The outer view paints the background under the insets too.
 	return (
 		<View style={style}>
-			<ColumnSafeAreaView edges={record} style={styles.fill}>
-				{children}
+			<ColumnSafeAreaView edges={columnEdges} style={styles.fill}>
+				<View style={[styles.fill, windowPadding]}>{children}</View>
 			</ColumnSafeAreaView>
 		</View>
 	);

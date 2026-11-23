@@ -3,6 +3,7 @@ import type {
 	AppHostResponse,
 	CreateWorkspaceBuildRequest,
 	CreateWorkspaceRequest,
+	DynamicParametersResponse,
 	Preset,
 	ProvisionerJobLog,
 	Template,
@@ -13,11 +14,25 @@ import type {
 	WorkspacesResponse,
 } from "./typesGenerated";
 
-export const listWorkspaces = (client: CoderClient, signal?: AbortSignal) =>
-	client.request<WorkspacesResponse>("GET", "/api/v2/workspaces", {
-		query: { q: "owner:me", limit: 100 },
-		signal,
-	});
+const PAGE_SIZE = 100;
+/** A safety stop. Far more than one person uses. */
+const MAX_WORKSPACES = 2_000;
+
+/** All of the user's workspaces, page by page. */
+export const listWorkspaces = async (client: CoderClient, signal?: AbortSignal): Promise<WorkspacesResponse> => {
+	const workspaces: Workspace[] = [];
+	let count = 0;
+	do {
+		const page = await client.request<WorkspacesResponse>("GET", "/api/v2/workspaces", {
+			query: { q: "owner:me", limit: PAGE_SIZE, offset: workspaces.length },
+			signal,
+		});
+		count = page.count;
+		workspaces.push(...page.workspaces);
+		if (page.workspaces.length < PAGE_SIZE) break;
+	} while (workspaces.length < count && workspaces.length < MAX_WORKSPACES);
+	return { workspaces, count };
+};
 
 export const getWorkspace = (client: CoderClient, workspaceId: string, signal?: AbortSignal) =>
 	client.request<Workspace>("GET", `/api/v2/workspaces/${workspaceId}`, { signal });
@@ -31,8 +46,19 @@ export const createWorkspaceBuild = (
 		body: { reason: "dashboard", ...req },
 	});
 
-export const cancelWorkspaceBuild = (client: CoderClient, buildId: string) =>
-	client.request<void>("PATCH", `/api/v2/workspacebuilds/${buildId}/cancel`);
+/**
+ * Cancels a build. Pass `expectStatus: "pending"` for a queued build: coderd
+ * lets the owner cancel a queued build even when the template does not allow
+ * cancel, but only with that status. It answers 412 if the build has started.
+ */
+export const cancelWorkspaceBuild = (
+	client: CoderClient,
+	buildId: string,
+	expectStatus?: "pending" | "running",
+) =>
+	client.request<void>("PATCH", `/api/v2/workspacebuilds/${buildId}/cancel`, {
+		query: { expect_status: expectStatus },
+	});
 
 export const activateWorkspace = (client: CoderClient, workspaceId: string) =>
 	client.request<Workspace>("PUT", `/api/v2/workspaces/${workspaceId}/dormant`, {
@@ -68,6 +94,25 @@ export const getPresets = async (client: CoderClient, versionId: string) =>
 		`/api/v2/templateversions/${versionId}/presets`,
 	)) ?? [];
 
+/**
+ * Evaluates a dynamic-parameter template version with the current inputs.
+ * The answer has the parameters that apply to those inputs, with values and
+ * diagnostics.
+ */
+export const evaluateDynamicParameters = (
+	client: CoderClient,
+	versionId: string,
+	inputs: Record<string, string>,
+	ownerId?: string,
+	signal?: AbortSignal,
+) =>
+	client.request<DynamicParametersResponse>(
+		"POST",
+		`/api/v2/templateversions/${versionId}/dynamic-parameters/evaluate`,
+		{ body: { id: 0, inputs, owner_id: ownerId }, signal },
+	);
+
+/** Pass `template_version_id`, so the build uses the version the form showed. */
 export const createWorkspace = (client: CoderClient, req: CreateWorkspaceRequest) =>
 	client.request<Workspace>("POST", "/api/v2/users/me/workspaces", { body: req });
 

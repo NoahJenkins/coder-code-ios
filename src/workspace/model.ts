@@ -5,6 +5,7 @@
  */
 import type {
 	Preset,
+	PreviewParameter,
 	TemplateVersionParameter,
 	Workspace,
 	WorkspaceAgent,
@@ -77,6 +78,11 @@ export const workspaceAbilities = (ws: Workspace): WorkspaceAbilities => {
 				canDelete: true,
 			};
 		case "failed":
+			// A failed delete is retried only through Delete, which asks for
+			// the typed name, never through a one-tap Retry.
+			if (ws.latest_build.transition === "delete") {
+				return { actions: [], canCancel: false, canDelete: true };
+			}
 			return {
 				actions: ws.outdated ? ["update", "retry"] : ["retry"],
 				canCancel: false,
@@ -101,6 +107,23 @@ export const ACTION_LABELS: Record<WorkspaceAction, string> = {
 	update: "Update",
 	retry: "Retry",
 	activate: "Activate",
+};
+
+/** True when the last build was a delete that failed. */
+export const isFailedDelete = (ws: Workspace): boolean =>
+	ws.latest_build.status === "failed" && ws.latest_build.transition === "delete";
+
+/**
+ * True when `candidate` is an older snapshot than `current`: an earlier
+ * build, or the same build last updated earlier. A slow REST response must
+ * not replace a newer watch event. Equal snapshots count as current, because
+ * workspace fields such as `outdated` change without a new build.
+ */
+export const isOlderWorkspace = (candidate: Workspace, current: Workspace): boolean => {
+	const a = candidate.latest_build;
+	const b = current.latest_build;
+	if (a.build_number !== b.build_number) return a.build_number < b.build_number;
+	return new Date(a.updated_at).getTime() < new Date(b.updated_at).getTime();
 };
 
 /** The template version a plain start or restart builds. */
@@ -317,9 +340,11 @@ export const toBuildParameters = (
 	params.map((p) => ({ name: p.name, value: values[p.name] ?? "" }));
 
 /**
- * Parameters to ask for on update: new ones without a value from the
- * current build, required ones that are empty, and ones the server
- * rejected.
+ * Parameters to ask for on update, before anything stops the workspace:
+ * - new required ones without a default and without a current value;
+ * - current values that the new version no longer accepts (for example a
+ *   removed option, or a new range);
+ * - ones the server rejected.
  */
 export const parametersToAsk = (
 	params: readonly TemplateVersionParameter[],
@@ -327,9 +352,56 @@ export const parametersToAsk = (
 	rejected: readonly string[] = [],
 ): TemplateVersionParameter[] => {
 	const prev = new Map(previous.map((p) => [p.name, p.value]));
-	return params.filter(
-		(p) =>
-			rejected.includes(p.name) ||
-			(!p.ephemeral && !prev.has(p.name) && p.required && p.default_value === ""),
-	);
+	return params.filter((p) => {
+		if (rejected.includes(p.name)) return true;
+		if (p.ephemeral) return false;
+		const current = prev.get(p.name);
+		if (current === undefined) return p.required && p.default_value === "";
+		return validateParameter(p, current) !== null;
+	});
+};
+
+// ---------------------------------------------------------------------------
+// Dynamic parameters
+
+/**
+ * Converts a dynamic parameter (from `dynamic-parameters/evaluate`) to the
+ * classic shape that the parameter form uses.
+ */
+export const previewToParameter = (p: PreviewParameter): TemplateVersionParameter => {
+	const v = p.validations[0];
+	return {
+		name: p.name,
+		display_name: p.display_name || undefined,
+		description: p.description,
+		description_plaintext: p.description,
+		type: p.type,
+		form_type: p.form_type,
+		mutable: p.mutable,
+		default_value: p.default_value.valid ? p.default_value.value : "",
+		icon: p.icon,
+		options: p.options.map((o) => ({
+			name: o.name,
+			description: o.description,
+			value: o.value.valid ? o.value.value : "",
+			icon: o.icon,
+		})),
+		validation_error: v?.validation_error || undefined,
+		validation_regex: v?.validation_regex ?? undefined,
+		validation_min: v?.validation_min ?? undefined,
+		validation_max: v?.validation_max ?? undefined,
+		validation_monotonic: (v?.validation_monotonic ?? undefined) as TemplateVersionParameter["validation_monotonic"],
+		required: p.required,
+		ephemeral: p.ephemeral,
+	};
+};
+
+/** Error diagnostics from the server, by parameter name. */
+export const previewErrors = (params: readonly PreviewParameter[]): Record<string, string> => {
+	const errors: Record<string, string> = {};
+	for (const p of params) {
+		const d = p.diagnostics.find((x) => x.severity === "error");
+		if (d) errors[p.name] = d.detail || d.summary;
+	}
+	return errors;
 };

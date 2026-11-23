@@ -51,6 +51,7 @@ export function SignInScreen() {
 				<ScrollView
 					contentContainerStyle={styles.content}
 					keyboardShouldPersistTaps="handled"
+					keyboardDismissMode="interactive"
 				>
 					<View style={styles.card}>
 						<Text style={styles.title}>Coder Code</Text>

@@ -29,13 +29,7 @@ export interface OAuthTokens {
 	expiresAt?: number;
 }
 
-/** Normalizes user input such as "coder.example.com" to "https://coder.example.com". */
-export const normalizeDeploymentURL = (input: string): string => {
-	const trimmed = input.trim().replace(/\/+$/, "");
-	const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
-	const url = new URL(withScheme);
-	return url.origin;
-};
+export { normalizeDeploymentURL } from "./url";
 
 export const discover = async (baseURL: string): Promise<DiscoveryDocument> => {
 	try {
@@ -138,7 +132,11 @@ export const authorize = async (
 			result.type === "error"
 				? (result.error?.description ?? result.error?.message ?? "Sign-in failed.")
 				: "Sign-in failed.";
-		throw new ApiError(400, message);
+		// Keep the OAuth error code (for example invalid_client), so the caller
+		// can tell a rejected client from a network failure.
+		throw Object.assign(new ApiError(400, message), {
+			code: result.type === "error" ? result.error?.code : undefined,
+		});
 	}
 	const token = await exchangeCodeAsync(
 		{
