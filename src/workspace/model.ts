@@ -332,6 +332,9 @@ const monotonicError = (p: PreviewParameter, value: string, previous: string): s
 	return null;
 };
 
+/** The start of coderd's warning for a static preview (dynamicparameters/static.go). */
+const STATIC_PREVIEW_WARNING = "This template version is missing required metadata to support dynamic parameters";
+
 /** A module that did not load hides its parameters: the render is incomplete. */
 const incompleteRender = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): boolean =>
 	(diagnostics ?? []).some((d) => d.extra?.code === "module_not_loaded");
@@ -385,6 +388,13 @@ export const simulateBuild = async (
 	}
 	const final = await evaluate(versionId, Object.fromEntries(inputs));
 	const parameters = [...(final.parameters ?? [])];
+	// coderd's static preview (a version imported before dynamic previews)
+	// says so in a warning. Only then can a validation block be missing from
+	// the preview; a live preview's rules are complete (and can depend on
+	// other values), so import-time rules must not override them.
+	const staticPreview = (final.diagnostics ?? []).some(
+		(d) => d.severity === "warning" && d.summary.startsWith(STATIC_PREVIEW_WARNING),
+	);
 	const errors = new Map<string, string>();
 	const stored = new Map(inputs);
 	for (const p of parameters) {
@@ -407,7 +417,8 @@ export const simulateBuild = async (
 			// provider checks those bytes when it provisions.
 			const kept = stored.get(p.name);
 			const form = previewToParameter(p);
-			const rule = (p.validations ?? []).length === 0 ? importRules.find((r) => r.name === p.name) : undefined;
+			const rule =
+				staticPreview && (p.validations ?? []).length === 0 ? importRules.find((r) => r.name === p.name) : undefined;
 			const provider =
 				kept === undefined
 					? null

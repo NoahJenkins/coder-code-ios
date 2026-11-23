@@ -641,11 +641,23 @@ describe("round-13 rules", () => {
 		expect((await simulateBuild(evaluate, "v", {}, {})).errors.proxy).toBe("Required.");
 	});
 
-	it("applies import-time min and max that a static preview dropped", async () => {
-		const evaluate = render([{ ...base, name: "cpu", type: "number", required: false, value: { value: "2", valid: true } }]);
+	it("applies import-time min and max only where a static preview dropped them", async () => {
+		const cpu = { ...base, name: "cpu", type: "number", required: false, value: { value: "2", valid: true } };
 		const rules = [param({ name: "cpu", type: "number", validation_min: 4 })];
-		const sim = await simulateBuild(evaluate, "v", { cpu: "2" }, {}, "start", rules);
-		expect(sim.errors.cpu).toBe("Use 4 or more.");
+		const staticPreview = jest.fn(async () => ({
+			id: 0,
+			diagnostics: [
+				{
+					severity: "warning",
+					summary: "This template version is missing required metadata to support dynamic parameters.",
+					detail: "",
+				},
+			],
+			parameters: [cpu],
+		})) as never;
+		expect((await simulateBuild(staticPreview, "v", { cpu: "2" }, {}, "start", rules)).errors.cpu).toBe("Use 4 or more.");
+		// A live preview without a rule means no rule now (it can be conditional).
+		expect((await simulateBuild(render([cpu]), "v", { cpu: "2" }, {}, "start", rules)).errors.cpu).toBeUndefined();
 	});
 
 	it("asks again for stored text the preview changed when its rule cannot run here", async () => {
