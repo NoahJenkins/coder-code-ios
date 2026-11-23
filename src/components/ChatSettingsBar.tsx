@@ -71,37 +71,19 @@ function OptionPill({
 	);
 }
 
-/** A switch-like pill, for plan mode. */
-function TogglePill({
-	label,
-	on,
-	disabled,
-	onChange,
-}: {
-	label: string;
-	on: boolean;
-	disabled?: boolean;
-	onChange: (on: boolean) => void;
-}) {
+/** A read-only pill, for plan mode. */
+function InfoPill({ label }: { label: string }) {
 	return (
-		<Pressable
-			onPress={() => onChange(!on)}
-			disabled={disabled}
-			style={({ pressed }) => [styles.pill, on && styles.pillOn, (pressed || disabled) && styles.pressed]}
-			accessibilityRole="switch"
-			accessibilityState={{ checked: on, disabled }}
-			accessibilityLabel={label}
-			accessibilityHint={disabled ? "Changes when the agent is idle" : undefined}
-		>
-			<Text style={[styles.pillValue, on && styles.pillValueOn]}>{label}</Text>
-		</Pressable>
+		<View style={[styles.pill, styles.pillOn]} accessibilityLabel={label}>
+			<Text style={[styles.pillValue, styles.pillValueOn]}>{label}</Text>
+		</View>
 	);
 }
 
 /**
  * The chat's settings above the message box. For the built-in agent: the
- * model, reasoning effort, and plan mode, which all go with the next
- * message. For a harness: its config options, such as its
+ * model and reasoning effort, which go with the next message, and whether
+ * the chat is in plan mode (set when the chat was created). For a harness: its config options, such as its
  * model or mode (they apply at once, also during a turn).
  */
 export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; layout: LayoutClass }) {
@@ -157,12 +139,7 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 					onSelect={settings.setEffort}
 				/>
 			) : null}
-			<TogglePill
-				label="Plan mode"
-				on={settings.planMode}
-				disabled={settings.planModeLocked}
-				onChange={settings.setPlanMode}
-			/>
+			{settings.planMode ? <InfoPill label="Plan mode" /> : null}
 		</>,
 	);
 }

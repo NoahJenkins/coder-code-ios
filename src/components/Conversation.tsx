@@ -90,21 +90,9 @@ export function Conversation({ chatId }: { chatId: string }) {
 		[timeline.messages, timeline.live, timeline.queued],
 	);
 	const busy = isBusy(status);
-	// Plan mode changes only between turns, with no messages waiting.
-	const planLocked = busy || status === "requires_action" || timeline.queued.length > 0;
-	const settings = useChatSettings(chat, planLocked);
-	const withSettings = async (text: string) => {
-		if (settings.kind !== "builtIn") return send(text);
-		const chosen = await settings.prepareSend();
-		let ok = false;
-		try {
-			const res = await send(text, chosen);
-			ok = true;
-			return res;
-		} finally {
-			settings.sent(chosen, ok);
-		}
-	};
+	const settings = useChatSettings(chat);
+	const withSettings = (text: string) =>
+		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
 
 	return (
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
