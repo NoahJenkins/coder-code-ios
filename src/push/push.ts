@@ -101,6 +101,26 @@ export const pushGeneration = (): number => generation;
  * registration to settle. The generation changes before the first await, so
  * nothing can start registering in between.
  */
+/**
+ * The key for ordering registrations: the server's deployment ID, so two
+ * URLs for one deployment share one order. Falls back to the URL.
+ */
+const deploymentIds = new Map<string, string>();
+const deploymentKey = async (client: CoderClient): Promise<string> => {
+	const known = deploymentIds.get(client.baseURL);
+	if (known) return known;
+	try {
+		const info = await client.request<{ deployment_id?: string }>("GET", "/api/v2/buildinfo");
+		if (info?.deployment_id) {
+			deploymentIds.set(client.baseURL, info.deployment_id);
+			return info.deployment_id;
+		}
+	} catch {
+		// Use the URL.
+	}
+	return client.baseURL;
+};
+
 /** Registration POSTs per deployment, one after another in call order. */
 const postChains = new Map<string, Promise<unknown>>();
 const serialPost = <T,>(baseURL: string, post: () => Promise<T>): Promise<T> => {
@@ -189,7 +209,7 @@ const registerOnce = async (
 		// server moves a token to whoever registers it last, so a late POST
 		// from a session that ended must not land after the next session's
 		// POST. Other deployments have their own rows and do not wait.
-		const device = await serialPost(client.baseURL, async () => {
+		const device = await serialPost(await deploymentKey(client), async () => {
 			if (cancelled()) return null;
 			return client.request<PushDevice>("POST", "/api/v2/users/me/push-devices", { body });
 		});

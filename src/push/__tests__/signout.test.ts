@@ -28,11 +28,18 @@ jest.mock("expo-application", () => ({
 // Imported after the mocks.
 const push = jest.requireActual<typeof import("../push")>("../push");
 
-const fakeClient = (handler: (method: string, path: string) => Promise<unknown>) =>
-	({
-		baseURL: "https://coder.example.com",
-		request: jest.fn((method: string, path: string) => handler(method, path)),
-	}) as unknown as CoderClient;
+/** Build info is refused, so registration orders by URL. */
+const withBuildInfo = (handler: (method: string, path: string) => Promise<unknown>) =>
+	jest.fn((method: string, path: string) =>
+		path === "/api/v2/buildinfo" ? Promise.reject(new Error("no build info")) : handler(method, path),
+	);
+
+const fakeClient = (handler: (method: string, path: string) => Promise<unknown>, baseURL = "https://coder.example.com") =>
+	({ baseURL, request: withBuildInfo(handler) }) as unknown as CoderClient;
+
+/** Calls other than the build info lookup. */
+const apiCalls = (client: CoderClient) =>
+	(client.request as jest.Mock).mock.calls.filter((c) => c[1] !== "/api/v2/buildinfo");
 
 beforeEach(() => mockStore.clear());
 
@@ -98,7 +105,7 @@ describe("sign-out and push registration", () => {
 		await push.cancelPushRegistration();
 		const result = await push.registerForPush(client, () => false, startGeneration);
 		expect(result.status).toBe("unavailable");
-		expect(client.request).not.toHaveBeenCalled();
+		expect(apiCalls(client)).toHaveLength(0);
 		expect(mockStore.has("coder.push.device.v1")).toBe(false);
 	});
 
@@ -134,7 +141,7 @@ describe("sign-out and push registration", () => {
 		await push.cancelPushRegistration();
 		// Bounded by the cancel wait (3 s), not by the token request.
 		expect(Date.now() - started).toBeLessThan(5_000);
-		expect(client.request).not.toHaveBeenCalled();
+		expect(apiCalls(client)).toHaveLength(0);
 	}, 10_000);
 
 	it("sends the next session's registration only after a late one from the ended session", async () => {
@@ -144,19 +151,19 @@ describe("sign-out and push registration", () => {
 
 		const a = push.registerForPush(clientA);
 		await new Promise((r) => setTimeout(r, 0));
-		expect(clientA.request).toHaveBeenCalledTimes(1);
+		expect(apiCalls(clientA)).toHaveLength(1);
 
 		// Session A signs out without waiting; session B starts and registers.
 		void push.cancelPushRegistration();
 		const b = push.registerForPush(clientB, () => false, push.pushGeneration());
 		await new Promise((r) => setTimeout(r, 0));
 		// B's POST waits for A's, so B's lands last on the server.
-		expect(clientB.request).not.toHaveBeenCalled();
+		expect(apiCalls(clientB)).toHaveLength(0);
 
 		finishA({ id: "row-a" });
 		await a;
 		await b;
-		expect(clientB.request).toHaveBeenCalledTimes(1);
+		expect(apiCalls(clientB)).toHaveLength(1);
 		expect(mockStore.get("coder.push.device.v1")).toBe("row-b");
 		// A's late row is queued for deletion, not kept.
 		expect(JSON.parse(mockStore.get("coder.push.pending-deletes.v1") ?? "[]")).toEqual([
@@ -166,16 +173,13 @@ describe("sign-out and push registration", () => {
 
 	it("does not make another deployment wait for a stalled POST", async () => {
 		const stalled = fakeClient(() => new Promise(() => undefined));
-		const other = {
-			baseURL: "https://other.example.com",
-			request: jest.fn(async () => ({ id: "row-other" })),
-		} as unknown as CoderClient;
+		const other = fakeClient(async () => ({ id: "row-other" }), "https://other.example.com");
 
 		void push.registerForPush(stalled);
 		await new Promise((r) => setTimeout(r, 0));
 		const cancel = push.cancelPushRegistration();
 		await push.registerForPush(other, () => false, push.pushGeneration());
-		expect(other.request).toHaveBeenCalledTimes(1);
+		expect(apiCalls(other)).toHaveLength(1);
 		await cancel;
 	}, 10_000);
 
@@ -185,15 +189,12 @@ describe("sign-out and push registration", () => {
 		(Notifications.getDevicePushTokenAsync as jest.Mock).mockImplementationOnce(
 			() => new Promise((resolve) => (deliver = resolve)),
 		);
-		const client = {
-			baseURL: "https://late.example.com",
-			request: jest.fn(async () => ({ id: "row-late" })),
-		} as unknown as CoderClient;
+		const client = fakeClient(async () => ({ id: "row-late" }), "https://late.example.com");
 		const registration = push.registerForPush(client);
 		await new Promise((r) => setTimeout(r, 50));
 		deliver({ data: "cd".repeat(32) });
 		expect((await registration).status).toBe("registered");
-		expect(client.request).toHaveBeenCalledTimes(1);
+		expect(apiCalls(client)).toHaveLength(1);
 	});
 });
 

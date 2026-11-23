@@ -361,6 +361,18 @@ export const useWorkspaceActions = () => {
 				}
 			}
 
+			// Another build can finish while the reads above run. Check again
+			// right before the stop, so the stop never hits a build that the
+			// checks did not see. (A build can still land between this read and
+			// the stop request; coderd has no expected-build precondition.)
+			const latest = await getWorkspace(client, ws.id);
+			if (latest.latest_build.id !== now.latest_build.id) {
+				if (values) {
+					const latestPrevious = await getBuildParameters(client, latest.latest_build.id);
+					openForm(latest, latestPrevious, recheckAsk(parameters, latestPrevious));
+				}
+				throw new Error("Another build ran on this workspace just now. Check it, then update again.");
+			}
 			const wasRunning = now.latest_build.status === "running";
 			await stopAndWait(now);
 			try {
@@ -374,11 +386,22 @@ export const useWorkspaceActions = () => {
 				if (err instanceof ApiError && err.status === 400) {
 					// Rebuild the form from one consistent state after the
 					// failure: the current build and its own parameters.
-					const after = await getWorkspace(client, ws.id).catch(() => now);
-					const afterPrevious =
-						after.latest_build.id === now.latest_build.id
-							? previous
-							: await getBuildParameters(client, after.latest_build.id).catch(() => previous);
+					// The build ID and its parameters always come as a pair. If
+					// either read fails, report it and open no form, so stale
+					// values are never labelled with a newer build.
+					let after: Workspace;
+					let afterPrevious: WorkspaceBuildParameter[];
+					try {
+						after = await getWorkspace(client, ws.id);
+						afterPrevious =
+							after.latest_build.id === now.latest_build.id
+								? previous
+								: await getBuildParameters(client, after.latest_build.id);
+					} catch {
+						throw new Error(
+							`${prefix}The new version did not accept the parameters, and the current values did not load. Tap Update to try again.`,
+						);
+					}
 					// Field errors name the parameters. Classic templates can
 					// fail without them; then offer every changeable parameter.
 					const rejected = err.validations.map((v) => v.field);
