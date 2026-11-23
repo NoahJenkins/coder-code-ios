@@ -11,6 +11,9 @@ import {
 	useState,
 } from "react";
 
+/** What the first column lists. */
+export type Section = "chats" | "workspaces";
+
 interface SplitContextValue {
 	ref: RefObject<SplitHostCommands | null>;
 	/** True when the split view shows one column (the outer display). */
@@ -18,7 +21,12 @@ interface SplitContextValue {
 	setCollapsed: (collapsed: boolean) => void;
 	inspectorOpen: boolean;
 	setInspectorOpen: (open: boolean) => void;
+	section: Section;
+	setSection: (section: Section) => void;
 	openChat: (chatId: string) => void;
+	openWorkspace: (workspaceId: string) => void;
+	/** Goes back to the list, for example after a workspace is deleted. */
+	showList: () => void;
 }
 
 const SplitContext = createContext<SplitContextValue | null>(null);
@@ -27,16 +35,40 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 	const ref = useRef<SplitHostCommands | null>(null);
 	const [collapsed, setCollapsed] = useState(true);
 	const [inspectorOpen, setInspectorOpen] = useState(false);
+	const [section, setSection] = useState<Section>("chats");
 
 	const openChat = useCallback((chatId: string) => {
+		setSection("chats");
 		router.navigate({ pathname: "/chats/[id]", params: { id: chatId } });
 		// In one-column mode, move from the list to the conversation.
 		ref.current?.show("secondary");
 	}, []);
 
+	const openWorkspace = useCallback((workspaceId: string) => {
+		setSection("workspaces");
+		router.navigate({ pathname: "/workspaces/[id]", params: { id: workspaceId } });
+		ref.current?.show("secondary");
+	}, []);
+
+	const showList = useCallback(() => {
+		router.navigate("/");
+		ref.current?.show("primary");
+	}, []);
+
 	const value = useMemo(
-		() => ({ ref, collapsed, setCollapsed, inspectorOpen, setInspectorOpen, openChat }),
-		[collapsed, inspectorOpen, openChat],
+		() => ({
+			ref,
+			collapsed,
+			setCollapsed,
+			inspectorOpen,
+			setInspectorOpen,
+			section,
+			setSection,
+			openChat,
+			openWorkspace,
+			showList,
+		}),
+		[collapsed, inspectorOpen, section, openChat, openWorkspace, showList],
 	);
 	return <SplitContext.Provider value={value}>{children}</SplitContext.Provider>;
 }

@@ -8,7 +8,6 @@ import {
 	Text,
 	View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 
 import { deleteQueuedMessage } from "@/api/chats";
 import { useClient } from "@/auth/session";
@@ -17,6 +16,7 @@ import { isBusy } from "@/chat/timeline";
 import { useChatTimeline } from "@/chat/useChatTimeline";
 import { useSplit } from "@/layout/split";
 import { type LayoutClass, useLayoutClass } from "@/layout/useLayoutClass";
+import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
 import { BlockView } from "./Blocks";
@@ -90,7 +90,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const busy = isBusy(status);
 
 	return (
-		<SafeAreaView edges={["left", "right", "bottom"]} style={styles.root}>
+		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
 			<KeyboardAvoidingView behavior="padding" style={styles.flex} keyboardVerticalOffset={0}>
 				<View style={[styles.header, layout === "regular" && styles.headerRegular]}>
 					<View style={styles.headerText}>
@@ -160,7 +160,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 
 				<Composer chatId={chatId} busy={busy} layout={layout} onSend={send} onStop={interrupt} />
 			</KeyboardAvoidingView>
-		</SafeAreaView>
+		</ColumnSafeArea>
 	);
 }
 

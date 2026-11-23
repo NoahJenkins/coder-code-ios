@@ -43,6 +43,7 @@
     "eslint-config-expo": "~58.0.4",
     "jest": "~30.5.2",
     "jest-expo": "~58.0.15",
+    "patch-package": "^8.0.1",
     "typescript": "~6.0.3"
   },
   "scripts": {
@@ -51,7 +52,8 @@
     "typecheck": "tsc --noEmit",
     "lint": "expo lint",
     "test": "jest",
-    "sync-types": "scripts/sync-types.sh"
+    "sync-types": "scripts/sync-types.sh",
+    "postinstall": "patch-package"
   },
   "private": true,
   "jest": {

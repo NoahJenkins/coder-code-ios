@@ -1,0 +1,335 @@
+/**
+ * Pure workspace rules: status labels, allowed actions, app links, and build
+ * parameters. They follow the web UI (site/src/modules/workspaces/actions.ts
+ * and site/src/modules/apps/apps.ts in coder-code) so both clients agree.
+ */
+import type {
+	Preset,
+	TemplateVersionParameter,
+	Workspace,
+	WorkspaceAgent,
+	WorkspaceApp,
+	WorkspaceBuildParameter,
+	WorkspaceStatus,
+} from "@/api/typesGenerated";
+
+export type Tone = "busy" | "success" | "danger" | "warning" | "neutral";
+
+const STATUS: Record<WorkspaceStatus, { label: string; tone: Tone }> = {
+	pending: { label: "Queued", tone: "busy" },
+	starting: { label: "Starting", tone: "busy" },
+	running: { label: "Running", tone: "success" },
+	stopping: { label: "Stopping", tone: "busy" },
+	stopped: { label: "Stopped", tone: "neutral" },
+	failed: { label: "Failed", tone: "danger" },
+	canceling: { label: "Canceling", tone: "busy" },
+	canceled: { label: "Canceled", tone: "neutral" },
+	deleting: { label: "Deleting", tone: "busy" },
+	deleted: { label: "Deleted", tone: "neutral" },
+};
+
+export const workspaceStatus = (ws: Workspace): { label: string; tone: Tone } => {
+	if (ws.dormant_at) return { label: "Dormant", tone: "warning" };
+	return STATUS[ws.latest_build.status] ?? { label: ws.latest_build.status, tone: "neutral" };
+};
+
+/** True while a build runs: the workspace accepts no other action. */
+export const isTransitioning = (status: WorkspaceStatus): boolean =>
+	status === "pending" ||
+	status === "starting" ||
+	status === "stopping" ||
+	status === "canceling" ||
+	status === "deleting";
+
+export type WorkspaceAction = "start" | "stop" | "restart" | "update" | "retry" | "activate";
+
+export interface WorkspaceAbilities {
+	/** The actions to show, most useful first. */
+	actions: WorkspaceAction[];
+	canCancel: boolean;
+	canDelete: boolean;
+}
+
+export const workspaceAbilities = (ws: Workspace): WorkspaceAbilities => {
+	if (ws.dormant_at) return { actions: ["activate"], canCancel: false, canDelete: true };
+
+	const status = ws.latest_build.status;
+	const canCancelJob = ws.template_allow_user_cancel_workspace_jobs;
+	// The server rejects a start on an old version when the template requires
+	// the active one, so offer only "update" then.
+	const mustUpdate = ws.template_require_active_version && ws.outdated;
+
+	switch (status) {
+		case "running":
+			return {
+				actions: mustUpdate
+					? ["update", "stop"]
+					: ws.outdated
+						? ["update", "restart", "stop"]
+						: ["restart", "stop"],
+				canCancel: false,
+				canDelete: true,
+			};
+		case "stopped":
+			return {
+				actions: mustUpdate ? ["update"] : ws.outdated ? ["update", "start"] : ["start"],
+				canCancel: false,
+				canDelete: true,
+			};
+		case "failed":
+			return {
+				actions: ws.outdated ? ["update", "retry"] : ["retry"],
+				canCancel: false,
+				canDelete: true,
+			};
+		case "canceled":
+			return { actions: ["start", "stop"], canCancel: false, canDelete: true };
+		case "pending":
+			return { actions: [], canCancel: true, canDelete: false };
+		case "starting":
+		case "stopping":
+			return { actions: [], canCancel: canCancelJob, canDelete: false };
+		default:
+			return { actions: [], canCancel: false, canDelete: false };
+	}
+};
+
+export const ACTION_LABELS: Record<WorkspaceAction, string> = {
+	start: "Start",
+	stop: "Stop",
+	restart: "Restart",
+	update: "Update",
+	retry: "Retry",
+	activate: "Activate",
+};
+
+/** The template version a plain start or restart builds. */
+export const startVersionId = (ws: Workspace): string =>
+	ws.template_require_active_version
+		? ws.template_active_version_id
+		: ws.latest_build.template_version_id;
+
+// ---------------------------------------------------------------------------
+// Apps
+
+const SESSION_TOKEN_PLACEHOLDER = "$SESSION_TOKEN";
+
+export interface AppLinkContext {
+	baseURL: string;
+	/** The wildcard app host, such as "*.coder.example.com", or "". */
+	appHost: string;
+	workspace: Workspace;
+	agent: WorkspaceAgent;
+}
+
+/**
+ * The URL that opens an app in the browser, or null when the app cannot open
+ * from the phone. External apps that need the session token are skipped: the
+ * app must not put its token in a URL that leaves the app.
+ */
+export const appHref = (app: WorkspaceApp, ctx: AppLinkContext): string | null => {
+	const { baseURL, appHost, workspace, agent } = ctx;
+	if (app.external) {
+		if (!app.url || app.url.includes(SESSION_TOKEN_PLACEHOLDER)) return null;
+		return /^https?:\/\//i.test(app.url) ? app.url : null;
+	}
+	const prefix = `${baseURL}/@${encodeURIComponent(workspace.owner_name)}/${encodeURIComponent(
+		workspace.name,
+	)}.${encodeURIComponent(agent.name)}`;
+	if (app.command) {
+		return `${prefix}/terminal?app=${encodeURIComponent(app.slug)}`;
+	}
+	if (app.subdomain) {
+		if (!appHost || !app.subdomain_name) return null;
+		const protocol = new URL(baseURL).protocol;
+		return `${protocol}//${appHost.replace(/\*/g, app.subdomain_name)}/`;
+	}
+	// The backend redirects without the trailing slash.
+	return `${prefix}/apps/${encodeURIComponent(app.slug)}/`;
+};
+
+export const terminalHref = (ctx: Omit<AppLinkContext, "appHost">): string =>
+	`${ctx.baseURL}/@${encodeURIComponent(ctx.workspace.owner_name)}/${encodeURIComponent(
+		ctx.workspace.name,
+	)}.${encodeURIComponent(ctx.agent.name)}/terminal`;
+
+/** All agents of the latest build, in resource order. */
+export const workspaceAgents = (ws: Workspace): WorkspaceAgent[] =>
+	ws.latest_build.resources.flatMap((r) => r.agents ?? []);
+
+export const agentStatusLabel = (agent: WorkspaceAgent): { label: string; tone: Tone } => {
+	switch (agent.status) {
+		case "connected":
+			switch (agent.lifecycle_state) {
+				case "starting":
+				case "created":
+					return { label: "Starting", tone: "busy" };
+				case "start_error":
+				case "start_timeout":
+					return { label: "Startup script failed", tone: "warning" };
+				case "shutting_down":
+					return { label: "Shutting down", tone: "busy" };
+				default:
+					return { label: "Connected", tone: "success" };
+			}
+		case "connecting":
+			return { label: "Connecting", tone: "busy" };
+		case "timeout":
+			return { label: "Not connecting", tone: "warning" };
+		default:
+			return { label: "Disconnected", tone: "neutral" };
+	}
+};
+
+// ---------------------------------------------------------------------------
+// Workspace names
+
+const NAME_PATTERN = /^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$/;
+export const MAX_NAME_LENGTH = 32;
+
+/** Returns an error message, or null when the name is valid. */
+export const validateWorkspaceName = (name: string): string | null => {
+	if (!name) return "Enter a name.";
+	if (name.length > MAX_NAME_LENGTH) return `Use ${MAX_NAME_LENGTH} characters or fewer.`;
+	if (!NAME_PATTERN.test(name)) {
+		return "Use letters, numbers, and single hyphens. Do not start or end with a hyphen.";
+	}
+	return null;
+};
+
+/** A valid default name, such as "docker-4f2a", from a template name. */
+export const defaultWorkspaceName = (templateName: string, random = Math.random): string => {
+	const suffix = Math.floor(random() * 0xffff)
+		.toString(16)
+		.padStart(4, "0");
+	const base = templateName
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, "-")
+		.replace(/^-+|-+$/g, "")
+		.slice(0, MAX_NAME_LENGTH - suffix.length - 1)
+		.replace(/-+$/, "");
+	return base ? `${base}-${suffix}` : `workspace-${suffix}`;
+};
+
+// ---------------------------------------------------------------------------
+// Build parameters
+
+export type ParameterValues = Record<string, string>;
+
+/** Parameter names that the preset sets. The form locks these. */
+export const presetParameterNames = (preset: Preset | null | undefined): Set<string> =>
+	new Set((preset?.Parameters ?? []).map((p) => p.Name));
+
+/**
+ * Start values for the parameter form. A value from the current build comes
+ * first, then the preset, then the template default.
+ */
+export const initialParameterValues = (
+	params: readonly TemplateVersionParameter[],
+	options: { preset?: Preset | null; previous?: readonly WorkspaceBuildParameter[] } = {},
+): ParameterValues => {
+	const fromPreset = new Map((options.preset?.Parameters ?? []).map((p) => [p.Name, p.Value]));
+	const fromPrevious = new Map((options.previous ?? []).map((p) => [p.name, p.value]));
+	const values: ParameterValues = {};
+	for (const param of params) {
+		values[param.name] =
+			fromPreset.get(param.name) ??
+			(param.ephemeral ? undefined : fromPrevious.get(param.name)) ??
+			param.default_value ??
+			"";
+	}
+	return values;
+};
+
+/** True for list(string) parameters, whose value is a JSON array. */
+export const isListParameter = (param: TemplateVersionParameter): boolean =>
+	param.type === "list(string)";
+
+export const parseList = (value: string): string[] => {
+	try {
+		const parsed: unknown = JSON.parse(value || "[]");
+		return Array.isArray(parsed) ? parsed.map(String) : [];
+	} catch {
+		return [];
+	}
+};
+
+/** Returns an error message, or null when the value is valid. */
+export const validateParameter = (
+	param: TemplateVersionParameter,
+	value: string,
+	previous?: string,
+): string | null => {
+	const empty = isListParameter(param) ? parseList(value).length === 0 : value === "";
+	if (empty) return param.required ? "Required." : null;
+
+	if (param.options.length > 0 && !isListParameter(param)) {
+		if (!param.options.some((o) => o.value === value)) return "Choose one of the options.";
+	}
+	if (param.type === "number") {
+		const n = Number(value);
+		if (!Number.isFinite(n)) return "Enter a number.";
+		if (param.validation_min !== undefined && n < param.validation_min) {
+			return param.validation_error || `Use ${param.validation_min} or more.`;
+		}
+		if (param.validation_max !== undefined && n > param.validation_max) {
+			return param.validation_error || `Use ${param.validation_max} or less.`;
+		}
+		if (previous !== undefined && previous !== "" && param.validation_monotonic) {
+			const p = Number(previous);
+			if (param.validation_monotonic === "increasing" && n < p) return `Use ${p} or more.`;
+			if (param.validation_monotonic === "decreasing" && n > p) return `Use ${p} or less.`;
+		}
+	}
+	if (param.type === "bool" && value !== "true" && value !== "false") {
+		return "Choose true or false.";
+	}
+	if (param.type === "string" && param.validation_regex) {
+		try {
+			if (!new RegExp(param.validation_regex).test(value)) {
+				return param.validation_error || "The value has the wrong format.";
+			}
+		} catch {
+			// The server checks a pattern that JavaScript cannot compile.
+		}
+	}
+	return null;
+};
+
+export const validateParameters = (
+	params: readonly TemplateVersionParameter[],
+	values: ParameterValues,
+	previous?: readonly WorkspaceBuildParameter[],
+): Record<string, string> => {
+	const prev = new Map((previous ?? []).map((p) => [p.name, p.value]));
+	const errors: Record<string, string> = {};
+	for (const param of params) {
+		const error = validateParameter(param, values[param.name] ?? "", prev.get(param.name));
+		if (error) errors[param.name] = error;
+	}
+	return errors;
+};
+
+export const toBuildParameters = (
+	params: readonly TemplateVersionParameter[],
+	values: ParameterValues,
+): WorkspaceBuildParameter[] =>
+	params.map((p) => ({ name: p.name, value: values[p.name] ?? "" }));
+
+/**
+ * Parameters to ask for on update: new ones without a value from the
+ * current build, required ones that are empty, and ones the server
+ * rejected.
+ */
+export const parametersToAsk = (
+	params: readonly TemplateVersionParameter[],
+	previous: readonly WorkspaceBuildParameter[],
+	rejected: readonly string[] = [],
+): TemplateVersionParameter[] => {
+	const prev = new Map(previous.map((p) => [p.name, p.value]));
+	return params.filter(
+		(p) =>
+			rejected.includes(p.name) ||
+			(!p.ephemeral && !prev.has(p.name) && p.required && p.default_value === ""),
+	);
+};

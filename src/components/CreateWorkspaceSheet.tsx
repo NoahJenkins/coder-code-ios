@@ -1,0 +1,283 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import {
+	ActivityIndicator,
+	KeyboardAvoidingView,
+	Modal,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	Text,
+	TextInput,
+	View,
+} from "react-native";
+
+import { ApiError } from "@/api/client";
+import type { Preset, Template } from "@/api/typesGenerated";
+import { createWorkspace, getPresets, getRichParameters, listTemplates } from "@/api/workspaces";
+import { useClient } from "@/auth/session";
+import { useSplit } from "@/layout/split";
+import { colors, space } from "@/theme";
+import {
+	defaultWorkspaceName,
+	initialParameterValues,
+	type ParameterValues,
+	presetParameterNames,
+	toBuildParameters,
+	validateParameters,
+	validateWorkspaceName,
+} from "@/workspace/model";
+import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
+
+import { Choice, formStyles } from "./Choice";
+import { ParameterForm } from "./ParameterForm";
+
+function TemplateStep({ onPick }: { onPick: (t: Template) => void }) {
+	const client = useClient();
+	const templates = useQuery({
+		queryKey: ["templates"],
+		queryFn: ({ signal }) => listTemplates(client, signal),
+	});
+	if (templates.isLoading) return <ActivityIndicator style={styles.spinner} />;
+	if (templates.error) return <Text style={styles.error}>{(templates.error as Error).message}</Text>;
+	const list = (templates.data ?? [])
+		.filter((t) => !t.deleted)
+		.sort((a, b) => Number(a.deprecated) - Number(b.deprecated) || a.name.localeCompare(b.name));
+	if (list.length === 0) {
+		return <Text style={formStyles.hint}>There are no templates. An admin must add one first.</Text>;
+	}
+	return (
+		<>
+			<Text style={formStyles.section}>Template</Text>
+			{list.map((t) => (
+				<Choice
+					key={t.id}
+					label={t.display_name || t.name}
+					detail={t.deprecated ? `Deprecated. ${t.deprecation_message}`.trim() : t.description || undefined}
+					selected={false}
+					disabled={t.deprecated}
+					onPress={() => onPick(t)}
+				/>
+			))}
+		</>
+	);
+}
+
+function DetailsStep({
+	template,
+	onCreated,
+}: {
+	template: Template;
+	onCreated: (workspaceId: string) => void;
+}) {
+	const client = useClient();
+	const queryClient = useQueryClient();
+	const versionId = template.active_version_id;
+	const form = useQuery({
+		queryKey: ["template-form", versionId],
+		queryFn: async () => {
+			const [parameters, presets] = await Promise.all([
+				getRichParameters(client, versionId),
+				getPresets(client, versionId),
+			]);
+			return { parameters, presets };
+		},
+	});
+
+	const [name, setName] = useState(() => defaultWorkspaceName(template.name));
+	const [nameError, setNameError] = useState<string | null>(null);
+	// Null until the user picks; then the default preset applies.
+	const [presetId, setPresetId] = useState<string | null | undefined>(undefined);
+	const [edited, setEdited] = useState<ParameterValues>({});
+	const [errors, setErrors] = useState<Record<string, string>>({});
+	const [error, setError] = useState<string | null>(null);
+	const [busy, setBusy] = useState(false);
+
+	if (form.isLoading) return <ActivityIndicator style={styles.spinner} />;
+	if (form.error || !form.data) {
+		return <Text style={styles.error}>{(form.error as Error | null)?.message ?? "The template did not load."}</Text>;
+	}
+
+	const { parameters, presets } = form.data;
+	const preset: Preset | null =
+		presetId === undefined
+			? (presets.find((p) => p.Default) ?? null)
+			: (presets.find((p) => p.ID === presetId) ?? null);
+	const locked = presetParameterNames(preset);
+	const values: ParameterValues = { ...initialParameterValues(parameters, { preset }), ...edited };
+	// Preset values always win over edits.
+	for (const p of preset?.Parameters ?? []) values[p.Name] = p.Value;
+
+	const submit = async () => {
+		const nameErr = validateWorkspaceName(name);
+		const paramErrors = validateParameters(parameters, values);
+		setNameError(nameErr);
+		setErrors(paramErrors);
+		setError(null);
+		if (nameErr || Object.keys(paramErrors).length > 0) {
+			setError("Fix the marked fields.");
+			return;
+		}
+		setBusy(true);
+		try {
+			const ws = await createWorkspace(client, {
+				template_id: template.id,
+				name,
+				rich_parameter_values: toBuildParameters(parameters, values),
+				template_version_preset_id: preset?.ID,
+			});
+			storeWorkspace(queryClient, ws);
+			void queryClient.invalidateQueries({ queryKey: workspacesQueryKey });
+			onCreated(ws.id);
+		} catch (err) {
+			if (err instanceof ApiError && err.validations.length > 0) {
+				const next: Record<string, string> = {};
+				for (const v of err.validations) {
+					if (v.field === "name") setNameError(v.detail);
+					else next[v.field] = v.detail;
+				}
+				setErrors(next);
+			}
+			setError(err instanceof Error ? err.message : "The workspace was not created.");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	return (
+		<>
+			<Text style={formStyles.section}>Name</Text>
+			<TextInput
+				style={formStyles.input}
+				value={name}
+				onChangeText={(t) => {
+					setName(t);
+					setNameError(null);
+				}}
+				autoCapitalize="none"
+				autoCorrect={false}
+				accessibilityLabel="Workspace name"
+			/>
+			{nameError ? <Text style={formStyles.error}>{nameError}</Text> : null}
+
+			{presets.length > 0 ? (
+				<>
+					<Text style={formStyles.section}>Preset</Text>
+					<Choice label="None" selected={!preset} onPress={() => setPresetId(null)} />
+					{presets.map((p) => (
+						<Choice
+							key={p.ID}
+							label={p.Name}
+							detail={p.Description || undefined}
+							selected={preset?.ID === p.ID}
+							onPress={() => setPresetId(p.ID)}
+						/>
+					))}
+				</>
+			) : null}
+
+			{parameters.length > 0 ? (
+				<>
+					<Text style={formStyles.section}>Parameters</Text>
+					<ParameterForm
+						parameters={parameters}
+						values={values}
+						errors={errors}
+						locked={locked}
+						onChange={(n, v) => {
+							setEdited((prev) => ({ ...prev, [n]: v }));
+							setErrors((prev) => {
+								const { [n]: _removed, ...rest } = prev;
+								return rest;
+							});
+						}}
+					/>
+				</>
+			) : null}
+			{error ? <Text style={styles.error}>{error}</Text> : null}
+			<Pressable
+				onPress={() => void submit()}
+				disabled={busy}
+				style={({ pressed }) => [styles.primary, (pressed || busy) && styles.primaryPressed]}
+				accessibilityRole="button"
+			>
+				{busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.primaryText}>Create workspace</Text>}
+			</Pressable>
+		</>
+	);
+}
+
+/** A sheet to create a workspace: pick a template, then name and parameters. */
+export function CreateWorkspaceSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
+	const { openWorkspace } = useSplit();
+	const [template, setTemplate] = useState<Template | null>(null);
+
+	const close = () => {
+		setTemplate(null);
+		onClose();
+	};
+
+	return (
+		<Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
+			<KeyboardAvoidingView behavior="padding" style={styles.root}>
+				<View style={styles.header}>
+					<Pressable onPress={template ? () => setTemplate(null) : close} hitSlop={8} accessibilityRole="button">
+						<Text style={styles.link}>{template ? "Templates" : "Cancel"}</Text>
+					</Pressable>
+					<Text style={styles.title} accessibilityRole="header" numberOfLines={1}>
+						{template ? template.display_name || template.name : "New workspace"}
+					</Text>
+					<View style={styles.headerSpacer} />
+				</View>
+				<ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+					{template ? (
+						<DetailsStep
+							key={template.id}
+							template={template}
+							onCreated={(id) => {
+								close();
+								openWorkspace(id);
+							}}
+						/>
+					) : (
+						<TemplateStep onPick={setTemplate} />
+					)}
+				</ScrollView>
+			</KeyboardAvoidingView>
+		</Modal>
+	);
+}
+
+export const sheetStyles = StyleSheet.create({
+	root: { flex: 1, backgroundColor: colors.groupedBackground },
+	header: {
+		flexDirection: "row",
+		alignItems: "center",
+		justifyContent: "space-between",
+		gap: space.md,
+		paddingHorizontal: space.lg,
+		paddingVertical: space.md,
+		borderBottomWidth: StyleSheet.hairlineWidth,
+		borderBottomColor: colors.separator,
+		backgroundColor: colors.background,
+	},
+	headerSpacer: { width: 56 },
+	title: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "600", color: colors.label },
+	link: { fontSize: 17, color: colors.tint },
+	bold: { fontWeight: "600" },
+	content: { padding: space.lg, gap: space.sm, width: "100%", maxWidth: 640, alignSelf: "center" },
+	spinner: { marginVertical: space.lg },
+	error: { fontSize: 15, color: colors.danger, marginTop: space.md },
+	primary: {
+		marginTop: space.xl,
+		minHeight: 50,
+		borderRadius: 12,
+		alignItems: "center",
+		justifyContent: "center",
+		backgroundColor: colors.tint,
+	},
+	primaryPressed: { opacity: 0.7 },
+	primaryText: { color: "#fff", fontSize: 17, fontWeight: "600" },
+});
+
+const styles = sheetStyles;

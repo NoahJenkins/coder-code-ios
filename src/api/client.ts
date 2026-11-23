@@ -1,15 +1,23 @@
-import type { Response as CoderResponse } from "./typesGenerated";
+import type { Response as CoderResponse, ValidationError } from "./typesGenerated";
 
 /** An error from the Coder API, with the server's message when it sent one. */
 export class ApiError extends Error {
 	readonly status: number;
 	readonly detail?: string;
+	/** Field errors, for example build parameters that failed validation. */
+	readonly validations: readonly ValidationError[];
 
-	constructor(status: number, message: string, detail?: string) {
+	constructor(
+		status: number,
+		message: string,
+		detail?: string,
+		validations: readonly ValidationError[] = [],
+	) {
 		super(message);
 		this.name = "ApiError";
 		this.status = status;
 		this.detail = detail;
+		this.validations = validations;
 	}
 }
 
@@ -39,16 +47,18 @@ export const buildURL = (baseURL: string, path: string, query?: Query): string =
 const readError = async (res: Response): Promise<ApiError> => {
 	let message = `Request failed with status ${res.status}`;
 	let detail: string | undefined;
+	let validations: readonly ValidationError[] = [];
 	try {
 		const body = (await res.json()) as Partial<CoderResponse> & {
 			error_description?: string;
 		};
 		message = body.message || body.error_description || message;
 		detail = body.detail;
+		validations = body.validations ?? [];
 	} catch {
 		// The body was not JSON. Keep the generic message.
 	}
-	return new ApiError(res.status, message, detail);
+	return new ApiError(res.status, message, detail, validations);
 };
 
 export class CoderClient {

@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { listChats } from "@/api/chats";
+import type { CoderClient } from "@/api/client";
 import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
 import type { Chat, ChatWatchEvent } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
@@ -38,17 +39,20 @@ export const applyWatchEvent = (chats: Chat[], event: ChatWatchEvent): Chat[] =>
 	return sortChats(next);
 };
 
+/** The query for active chats. useChats adds the live socket on top. */
+export const chatsQueryOptions = (client: CoderClient) => ({
+	queryKey: chatsQueryKey,
+	queryFn: async ({ signal }: { signal: AbortSignal }) =>
+		sortChats(await listChats(client, { q: "archived:false", limit: 100 }, signal)),
+});
+
 /** The active (not archived) chats, kept live with the chat watch socket. */
 export const useChats = () => {
 	const client = useClient();
 	const queryClient = useQueryClient();
 	const [socketStatus, setSocketStatus] = useState<SocketStatus>("connecting");
 
-	const query = useQuery({
-		queryKey: chatsQueryKey,
-		queryFn: async ({ signal }) =>
-			sortChats(await listChats(client, { q: "archived:false", limit: 100 }, signal)),
-	});
+	const query = useQuery(chatsQueryOptions(client));
 
 	useEffect(
 		() =>

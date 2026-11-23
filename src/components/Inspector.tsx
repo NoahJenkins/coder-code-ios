@@ -2,11 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useGlobalSearchParams } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 
 import { getChat } from "@/api/chats";
 import type { Chat, ChatDiffStatus } from "@/api/typesGenerated";
 import { useClient, useSession } from "@/auth/session";
+import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
+import { useSplit } from "@/layout/split";
+import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
 import { statusLabel } from "./StatusBadge";
@@ -87,13 +89,26 @@ function Details({ chat }: { chat: Chat }) {
 export function Inspector() {
 	const client = useClient();
 	const { id } = useGlobalSearchParams<{ id?: string }>();
+	const layout = useLayoutClass();
+	const { setInspectorOpen } = useSplit();
 	const chat = useQuery({
 		queryKey: ["chat", id],
 		queryFn: ({ signal }) => getChat(client, id as string, signal),
 		enabled: !!id,
 	});
 	return (
-		<SafeAreaView edges={["top", "right", "bottom"]} style={styles.root}>
+		<ColumnSafeArea edges={["top", "right", "bottom"]} style={styles.root}>
+			{layout === "compact" ? (
+				// On the outer display iOS shows the inspector as a sheet.
+				<View style={styles.sheetHeader}>
+					<Text style={styles.sheetTitle} accessibilityRole="header">
+						Details
+					</Text>
+					<Pressable onPress={() => setInspectorOpen(false)} hitSlop={8} accessibilityRole="button">
+						<Text style={styles.done}>Done</Text>
+					</Pressable>
+				</View>
+			) : null}
 			<ScrollView contentContainerStyle={styles.content} contentInsetAdjustmentBehavior="automatic">
 				{chat.data ? (
 					<Details chat={chat.data} />
@@ -101,14 +116,14 @@ export function Inspector() {
 					<Text style={styles.empty}>Select a chat to see its details.</Text>
 				)}
 			</ScrollView>
-		</SafeAreaView>
+		</ColumnSafeArea>
 	);
 }
 
 const styles = StyleSheet.create({
 	root: { flex: 1, backgroundColor: colors.groupedBackground },
 	content: { padding: space.lg, gap: space.lg },
-	section: { gap: space.sm, padding: space.md, borderRadius: 12, backgroundColor: colors.background },
+	section: { gap: space.sm, padding: space.md, borderRadius: 12, backgroundColor: colors.card },
 	sectionTitle: { fontSize: 13, fontWeight: "600", color: colors.secondaryLabel, textTransform: "uppercase" },
 	field: { gap: 2 },
 	fieldLabel: { fontSize: 13, color: colors.secondaryLabel },
@@ -118,5 +133,14 @@ const styles = StyleSheet.create({
 	diffStat: { fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
 	child: { flexDirection: "row", justifyContent: "space-between", gap: space.sm },
 	link: { color: colors.tint, fontSize: 15, paddingVertical: space.xs },
+	sheetHeader: {
+		flexDirection: "row",
+		alignItems: "center",
+		justifyContent: "space-between",
+		paddingHorizontal: space.lg,
+		paddingTop: space.lg,
+	},
+	sheetTitle: { fontSize: 17, fontWeight: "600", color: colors.label },
+	done: { fontSize: 17, fontWeight: "600", color: colors.tint },
 	empty: { color: colors.secondaryLabel, fontSize: 15, textAlign: "center", marginTop: space.xl },
 });

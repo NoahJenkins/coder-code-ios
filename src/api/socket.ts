@@ -11,6 +11,8 @@ interface Options<T> {
 	onMessage: (data: T) => void;
 	onOpen?: () => void;
 	onStatus?: (status: SocketStatus) => void;
+	/** Called after a close. Return false to stop, for example after a build log ends. */
+	shouldReconnect?: () => boolean;
 }
 
 const MIN_DELAY_MS = 1_000;
@@ -27,6 +29,7 @@ export const openReconnectingSocket = <T,>({
 	onMessage,
 	onOpen,
 	onStatus,
+	shouldReconnect = () => true,
 }: Options<T>): (() => void) => {
 	let socket: WebSocket | null = null;
 	let disposed = false;
@@ -78,7 +81,7 @@ export const openReconnectingSocket = <T,>({
 			if (socket !== ws) return;
 			socket = null;
 			onStatus?.("closed");
-			if (!disposed && AppState.currentState === "active") {
+			if (!disposed && AppState.currentState === "active" && shouldReconnect()) {
 				schedule(delay);
 				delay = Math.min(delay * 2, MAX_DELAY_MS);
 			}
@@ -89,7 +92,7 @@ export const openReconnectingSocket = <T,>({
 	};
 
 	const appStateSub = AppState.addEventListener("change", (next) => {
-		if (next === "active" && !socket && !disposed) {
+		if (next === "active" && !socket && !disposed && shouldReconnect()) {
 			if (timer) {
 				clearTimeout(timer);
 				timer = null;

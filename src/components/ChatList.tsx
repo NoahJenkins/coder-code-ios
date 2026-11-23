@@ -1,5 +1,5 @@
-import { useGlobalSearchParams } from "expo-router";
-import { useMemo, useState } from "react";
+import { useGlobalSearchParams, usePathname } from "expo-router";
+import { useMemo } from "react";
 import {
 	ActivityIndicator,
 	FlatList,
@@ -7,19 +7,14 @@ import {
 	RefreshControl,
 	StyleSheet,
 	Text,
-	TextInput,
 	View,
 } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
 
 import type { Chat } from "@/api/typesGenerated";
-import { useClient, useSession } from "@/auth/session";
 import { useChats } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
-import { unregisterPush } from "@/push/push";
 import { colors, space } from "@/theme";
 
-import { NewChatSheet } from "./NewChatSheet";
 import { StatusBadge } from "./StatusBadge";
 
 export const relativeTime = (iso: string, now = Date.now()): string => {
@@ -89,18 +84,16 @@ function ChatRow({ chat, selected, onPress }: { chat: Chat; selected: boolean; o
 	);
 }
 
-/** The first column: all active chats, newest first. */
-export function ChatList() {
+/** The chat rows of the first column, filtered by the search text. */
+export function ChatListBody({ search }: { search: string }) {
 	const { data, isLoading, error, refetch, isRefetching } = useChats();
 	const { openChat } = useSplit();
-	const { state, signOut } = useSession();
-	const client = useClient();
+	const pathname = usePathname();
 	const params = useGlobalSearchParams<{ id?: string }>();
-	const [query, setQuery] = useState("");
-	const [composing, setComposing] = useState(false);
+	const selectedId = pathname.startsWith("/chats/") ? params.id : undefined;
 
 	const chats = useMemo(() => {
-		const q = query.trim().toLowerCase();
+		const q = search.trim().toLowerCase();
 		const list = (data ?? []).filter((c) => !q || c.title.toLowerCase().includes(q));
 		// Keep the server order, but lift chats that need attention.
 		return list
@@ -111,108 +104,49 @@ export function ChatList() {
 				return pa - pb || a.index - b.index;
 			})
 			.map(({ chat }) => chat);
-	}, [data, query]);
+	}, [data, search]);
 
-	const user = state.status === "signedIn" ? state.user : null;
-
-	return (
-		<SafeAreaView edges={["top", "left"]} style={styles.root}>
-			<View style={styles.header}>
-				<View style={styles.titleRow}>
-					<Text style={styles.title} accessibilityRole="header">
-						Chats
-					</Text>
-					<Pressable
-						onPress={() => setComposing(true)}
-						style={({ pressed }) => [styles.newButton, pressed && styles.rowPressed]}
-						accessibilityRole="button"
-						accessibilityLabel="New chat"
-						hitSlop={8}
-					>
-						<Text style={styles.newButtonText}>New</Text>
-					</Pressable>
-				</View>
-				<TextInput
-					style={styles.search}
-					value={query}
-					onChangeText={setQuery}
-					placeholder="Search"
-					placeholderTextColor={colors.tertiaryLabel}
-					clearButtonMode="while-editing"
-					autoCorrect={false}
-					accessibilityLabel="Search chats"
-				/>
-			</View>
-			{isLoading ? (
-				<ActivityIndicator style={styles.center} />
-			) : error ? (
-				<View style={styles.center}>
-					<Text style={styles.errorText}>{(error as Error).message}</Text>
-					<Pressable onPress={() => void refetch()} style={styles.retry}>
-						<Text style={styles.link}>Try again</Text>
-					</Pressable>
-				</View>
-			) : (
-				<FlatList
-					data={chats}
-					keyExtractor={(c) => c.id}
-					renderItem={({ item }) => (
-						<ChatRow chat={item} selected={item.id === params.id} onPress={() => openChat(item.id)} />
-					)}
-					ItemSeparatorComponent={() => <View style={styles.separator} />}
-					refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
-					contentInsetAdjustmentBehavior="automatic"
-					ListEmptyComponent={
-						<Text style={styles.empty}>
-							{query ? "No chats match your search." : "No chats yet. Tap New to start one."}
-						</Text>
-					}
-				/>
-			)}
-			<NewChatSheet visible={composing} onClose={() => setComposing(false)} />
-			<View style={styles.footer}>
-				<Text style={styles.footerText} numberOfLines={1}>
-					{user ? `${user.username} · ` : ""}
-					{state.status === "signedIn" ? new URL(state.baseURL).host : ""}
-				</Text>
-				<Pressable
-					onPress={() => void unregisterPush(client).finally(() => void signOut())}
-					accessibilityRole="button"
-					hitSlop={8}
-				>
-					<Text style={styles.link}>Sign out</Text>
+	if (isLoading) return <ActivityIndicator style={styles.center} />;
+	if (error) {
+		return (
+			<View style={styles.center}>
+				<Text style={styles.errorText}>{(error as Error).message}</Text>
+				<Pressable onPress={() => void refetch()} style={styles.retry}>
+					<Text style={styles.link}>Try again</Text>
 				</Pressable>
 			</View>
-		</SafeAreaView>
+		);
+	}
+	return (
+		<FlatList
+			data={chats}
+			keyExtractor={(c) => c.id}
+			renderItem={({ item }) => (
+				<ChatRow chat={item} selected={item.id === selectedId} onPress={() => openChat(item.id)} />
+			)}
+			ItemSeparatorComponent={() => <View style={styles.separator} />}
+			refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
+			contentInsetAdjustmentBehavior="automatic"
+			keyboardDismissMode="on-drag"
+			ListEmptyComponent={
+				<Text style={styles.empty}>
+					{search ? "No chats match your search." : "No chats yet. Tap New to start one."}
+				</Text>
+			}
+		/>
 	);
 }
 
-const styles = StyleSheet.create({
-	root: { flex: 1, backgroundColor: colors.background },
-	header: { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm, gap: space.sm },
-	titleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-	title: { fontSize: 28, fontWeight: "700", color: colors.label },
-	newButton: { paddingHorizontal: space.md, minHeight: 36, borderRadius: 18, justifyContent: "center", backgroundColor: colors.tertiaryFill },
-	newButtonText: { fontSize: 15, fontWeight: "600", color: colors.tint },
-	search: {
-		fontSize: 17,
-		paddingHorizontal: space.md,
-		paddingVertical: space.sm,
-		borderRadius: 10,
-		backgroundColor: colors.tertiaryFill,
-		color: colors.label,
-	},
+export const listStyles = StyleSheet.create({
 	row: { flexDirection: "row", paddingVertical: space.md, paddingRight: space.lg, minHeight: 64 },
 	rowSelected: { backgroundColor: colors.fill },
 	rowPressed: { backgroundColor: colors.tertiaryFill },
-	unreadColumn: { width: 24, alignItems: "center", paddingTop: 7 },
-	unreadDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.tint },
 	rowBody: { flex: 1, gap: 3 },
 	rowTop: { flexDirection: "row", alignItems: "baseline", gap: space.sm },
 	rowTitle: { flex: 1, fontSize: 17, fontWeight: "600", color: colors.label },
 	rowTime: { fontSize: 14, color: colors.secondaryLabel, fontVariant: ["tabular-nums"] },
 	rowSubtitle: { fontSize: 15, color: colors.secondaryLabel },
-	rowMeta: { flexDirection: "row", alignItems: "center", gap: space.sm, marginTop: 2 },
+	rowMeta: { flexDirection: "row", alignItems: "center", gap: space.sm, marginTop: 2, flexWrap: "wrap" },
 	pill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6, backgroundColor: colors.fill },
 	pillText: { fontSize: 12, fontWeight: "600", color: colors.secondaryLabel },
 	separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.separator, marginLeft: 24 },
@@ -221,14 +155,10 @@ const styles = StyleSheet.create({
 	retry: { padding: space.sm },
 	link: { color: colors.tint, fontSize: 15 },
 	empty: { padding: space.xl, textAlign: "center", color: colors.secondaryLabel, fontSize: 15 },
-	footer: {
-		flexDirection: "row",
-		alignItems: "center",
-		gap: space.sm,
-		paddingHorizontal: space.lg,
-		paddingVertical: space.md,
-		borderTopWidth: StyleSheet.hairlineWidth,
-		borderTopColor: colors.separator,
-	},
-	footerText: { flex: 1, fontSize: 13, color: colors.secondaryLabel },
+});
+
+const styles = StyleSheet.create({
+	...listStyles,
+	unreadColumn: { width: 24, alignItems: "center", paddingTop: 7 },
+	unreadDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.tint },
 });

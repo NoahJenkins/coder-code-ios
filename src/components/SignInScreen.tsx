@@ -87,6 +87,9 @@ export function SignInScreen() {
 									autoCapitalize="none"
 									autoCorrect={false}
 									secureTextEntry
+									// A token is not a password. Keep iOS from offering to save it.
+									textContentType="oneTimeCode"
+									autoComplete="off"
 									accessibilityLabel="Session token"
 								/>
 							</>

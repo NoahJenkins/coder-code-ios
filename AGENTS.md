@@ -48,5 +48,12 @@ Docs: https://docs.expo.dev/eas/index.md
   `site/src/pages/AgentsPage/components/ChatConversation/useChatStore.ts`. Keep them in step and
   extend `src/chat/__tests__` when you change it.
 - Layout: use the system split view and `useLayoutClass()`. Never branch on orientation.
-  Pad content with safe-area insets on both horizontal edges (the iPhone Duo rail can be on either side).
+  Wrap every split view column (sidebar, main, inspector) in `ColumnSafeArea` from
+  `src/layout/ColumnSafeArea.tsx`, never the react-native-safe-area-context `SafeAreaView`. On
+  iOS 26 and later the sidebar floats over the main column, and only the column's own safe area
+  includes it. Include both horizontal edges (the iPhone Duo camera strip can be on either side).
+- Check layout changes on the iPhone Duo simulator on both displays (fold closed and open), in
+  light and dark mode. A fold can move the inspector between a column and a sheet.
+- Cards on `colors.groupedBackground` use `colors.card`, not `colors.background`; both are black
+  in dark mode.
 - Before handoff, run `npm run typecheck`, `npm run lint`, and `npm test`.
