@@ -37,6 +37,7 @@ import {
 	toBuildParameters,
 	validateParameters,
 	validateWorkspaceName,
+	hasValue,
 } from "@/workspace/model";
 import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -221,9 +222,18 @@ function DetailsStep({
 		if (evaluating) return;
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
-		// A dynamic template's rules ran on the server with these values (it can
-		// normalize text, for example Unicode forms): its result decides.
-		const paramErrors = dynamic ? serverErrors : validateParameters(parameters, values);
+		// A dynamic template's rules ran on the server. coderd stores what the
+		// user typed as sent, and the provider checks those bytes, so typed
+		// values also get the provider's checks locally.
+		const paramErrors = dynamic
+			? {
+					...serverErrors,
+					...validateParameters(
+						parameters.filter((p) => hasValue(chosen, p.name)),
+						chosen,
+					),
+				}
+			: validateParameters(parameters, values);
 		setNameError(nameErr);
 		setErrors(redact(paramErrors));
 		setError(null);
@@ -241,7 +251,12 @@ function DetailsStep({
 			const ws = await createWorkspace(client, {
 				template_version_id: versionId,
 				name,
-				rich_parameter_values: toBuildParameters(parameters, values),
+				// A dynamic template gets exactly the inputs the preview
+				// evaluated (a cleared field stays absent, so coderd resolves its
+				// default the same way). A classic one gets every field.
+				rich_parameter_values: dynamic
+					? Object.entries(chosen).map(([name, value]) => ({ name, value }))
+					: toBuildParameters(parameters, values),
 				template_version_preset_id: preset?.ID,
 			});
 			storeWorkspace(queryClient, ws);

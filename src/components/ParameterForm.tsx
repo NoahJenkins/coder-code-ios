@@ -80,7 +80,7 @@ function Field({
 				onChangeText={(text) =>
 					onChange(
 						JSON.stringify(
-							text
+							nfc(text)
 								.split(",")
 								.map((t) => t.trim())
 								.filter(Boolean),
@@ -101,7 +101,9 @@ function Field({
 			<TextInput
 				style={[formStyles.input, multiline && styles.multiline, locked && styles.locked]}
 				value={value}
-				onChangeText={onChange}
+				// Composed Unicode (NFC), as HCL reads strings: the preview, coderd,
+				// and the provider then all see the same text.
+				onChangeText={(text) => onChange(nfc(text))}
 				// A masked default is a secret too; never show it as a hint.
 				placeholder={param.mask_input ? undefined : param.default_value || undefined}
 				placeholderTextColor={colors.tertiaryLabel}
@@ -136,6 +138,15 @@ function Field({
 }
 
 /** Form fields for template build parameters. */
+/** NFC form of `text` (unchanged where the engine cannot normalize). */
+const nfc = (text: string) => {
+	try {
+		return text.normalize("NFC");
+	} catch {
+		return text;
+	}
+};
+
 export function ParameterForm({
 	parameters,
 	values,

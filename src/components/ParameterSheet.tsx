@@ -212,8 +212,25 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	// Server errors for shown fields, from the current result only. A field
 	// that masks its input never shows the error text, which can quote the
 	// value.
+	// coderd stores an edit as sent, and the provider checks those exact
+	// bytes when it provisions; the server preview can normalize them. So
+	// edits also get the provider's checks locally, on the current rules.
+	const rawErrors =
+		attempted && current
+			? validateParameters(
+					Object.keys(edited).flatMap((n) => {
+						const p = byName.get(n);
+						return p ? [p] : [];
+					}),
+					edited,
+					request.previous,
+				)
+			: {};
 	const merged: Record<string, string> = current
-		? Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n)))
+		? {
+				...Object.fromEntries(Object.entries(sim.errors).filter(([n]) => shown.some((p) => p.name === n))),
+				...rawErrors,
+			}
 		: {};
 	const fieldErrors = Object.fromEntries(
 		Object.entries(merged).map(([n, e]) => [n, byName.get(n)?.mask_input ? "The value is not valid." : e]),
@@ -222,10 +239,15 @@ function DynamicBody({ request, busy, error, onSubmit }: BodyProps) {
 	const submit = () => {
 		if (!current) return;
 		setAttempted(true);
-		// The server already checked every rule on the values it renders
-		// (it can normalize text, for example Unicode forms), so its result
-		// decides; no local check can disagree with it.
-		if (sim.failed) return;
+		const raw = validateParameters(
+			Object.keys(edited).flatMap((n) => {
+				const p = byName.get(n);
+				return p ? [p] : [];
+			}),
+			edited,
+			request.previous,
+		);
+		if (sim.failed || Object.keys(raw).length > 0) return;
 		Keyboard.dismiss();
 		onSubmit(Object.entries(edited).map(([name, value]) => ({ name, value })));
 	};

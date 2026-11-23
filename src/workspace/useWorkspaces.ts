@@ -360,10 +360,15 @@ export const useWorkspaceActions = () => {
 	);
 
 	const stopAndWait = useCallback(
-		/** Returns the stop build's ID, or null when the workspace was not running. */
-		async (ws: Workspace): Promise<string | null> => {
+		/**
+		 * Returns the stop build's ID, or null when the workspace was not
+		 * running. `onStop` runs as soon as coderd accepts the stop, before
+		 * the wait (which can time out on a busy provisioner).
+		 */
+		async (ws: Workspace, onStop?: (stopBuildId: string) => void): Promise<string | null> => {
 			if (ws.latest_build.status !== "running") return null;
 			const stop = await createWorkspaceBuild(client, ws.id, { transition: "stop" });
+			onStop?.(stop.id);
 			void refresh(ws.id);
 			const stopped = await waitForBuild(client, ws.id, stop);
 			if (stopped.latest_build.status !== "stopped") {
@@ -562,7 +567,9 @@ export const useWorkspaceActions = () => {
 					form?.stopBuildId === now.latest_build.id && form?.dynamic === isDynamic(now) && !!values;
 				const { blockedError } = await check(now, previous, true, ownStop ? toValueMap(values) : undefined);
 				if (ownStop && !blockedError) {
-					throw new Error("The workspace is stopped. Check the values, then tap Update workspace again.");
+					throw new Error(
+						"This update stopped the workspace, and the new version did not start yet. Check the values, then tap Update workspace again.",
+					);
 				}
 				throw (
 					blockedError ??
@@ -607,9 +614,14 @@ export const useWorkspaceActions = () => {
 			const wasRunning = latest.latest_build.status === "running";
 			// The build the start follows: this update's stop, or the build
 			// that was already there.
-			const stopBuildId = await stopAndWait(latest);
-			const ownBuildId = stopBuildId ?? latest.latest_build.id;
 			const draft: ParameterValues = toValueMap(values ?? []);
+			// Remember the stop as soon as coderd accepts it: if the wait for it
+			// fails (for example a busy provisioner), the next tap still knows
+			// the stop is this form's own and keeps the values.
+			const stopBuildId = await stopAndWait(latest, (id) => {
+				if (values) setParameterRequest((r) => (r ? { ...r, draft, stopBuildId: id } : r));
+			});
+			const ownBuildId = stopBuildId ?? latest.latest_build.id;
 			if (stopBuildId) {
 				// Check again after the stop: another client or an admin can act
 				// while it runs, and the stop's own values are now known.

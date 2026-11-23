@@ -253,6 +253,29 @@ describe("sign-out and push registration", () => {
 		}
 	});
 
+	it("sends a DELETE for its own registration without waiting for a stalled POST", async () => {
+		const deletes: string[] = [];
+		let stalled = 0;
+		const client = fakeClient(
+			(method, path) => {
+				if (method === "POST") {
+					stalled++;
+					// The first POST registers generation 7; the next one stalls.
+					return stalled === 1 ? Promise.resolve({ id: "row-g", generation: 7 }) : new Promise(() => undefined);
+				}
+				deletes.push(path);
+				return Promise.resolve(undefined);
+			},
+			"https://gen.example.com",
+		);
+		expect((await push.registerForPush(client)).status).toBe("registered");
+		void push.registerForPush(client);
+		await new Promise((r) => setTimeout(r, 0));
+		await push.unregisterPush(client);
+		expect(deletes).toEqual(["/api/v2/users/me/push-devices/row-g?generation=7"]);
+		expect(mockStore.get("coder.push.device.v1")).toBeUndefined();
+	});
+
 	it("sends no DELETE when the deployment ID cannot be read", async () => {
 		mockStore.set("coder.push.device.v1", "row-x");
 		const client = fakeClient(async () => undefined, "https://noid.example.com", null);
