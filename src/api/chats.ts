@@ -3,11 +3,14 @@ import type {
 	Chat,
 	ChatHarness,
 	ChatHarnessOption,
+	ChatHarnessRateLimits,
 	ChatMessagesResponse,
 	CreateChatMessageRequest,
 	CreateChatMessageResponse,
 	CreateChatRequest,
 	OrganizationChatModelsResponse,
+	RefreshChatHarnessRateLimitsRequest,
+	RefreshChatHarnessRateLimitsResponse,
 	UpdateChatHarnessRequest,
 	User,
 } from "./typesGenerated";
@@ -87,3 +90,13 @@ export const getChatModels = (client: CoderClient, organizationId: string, signa
  */
 export const updateChatHarness = (client: CoderClient, chatId: string, req: UpdateChatHarnessRequest) =>
 	client.request<ChatHarness>("PATCH", `/api/v2/chats/${chatId}/harness`, { body: req });
+
+/** The last known subscription limits of each harness the user ran. */
+export const getHarnessRateLimits = (client: CoderClient, signal?: AbortSignal) =>
+	client.request<ChatHarnessRateLimits[]>("GET", "/api/v2/chats/harnesses/rate-limits", { signal });
+
+/** Reads a harness's limits again in a workspace that offers it. */
+export const refreshHarnessRateLimits = (client: CoderClient, req: RefreshChatHarnessRateLimitsRequest) =>
+	client.request<RefreshChatHarnessRateLimitsResponse>("POST", "/api/v2/chats/harnesses/rate-limits/refresh", {
+		body: req,
+	});
