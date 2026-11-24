@@ -10,8 +10,20 @@ import {
 } from "react-native";
 import { useMarkdown } from "react-native-marked";
 
+import {
+	diffLines,
+	type HarnessDiff,
+	harnessCommand,
+	PERMISSION_TOOL,
+	PLAN_TOOL,
+	parseHarnessResult,
+	SECRET_TOOLS,
+	toolPath,
+} from "@/chat/harnessTools";
 import type { LiveBlock } from "@/chat/timeline";
 import { colors, fonts, space } from "@/theme";
+
+import { PermissionCard, PlanCard, SecretCard } from "./HarnessCards";
 
 /** Markdown for assistant text. */
 export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
@@ -43,13 +55,72 @@ const summarizeArgs = (args: string): string => {
 };
 
 const MAX_RESULT_CHARS = 4_000;
+const MAX_DIFF_LINES = 400;
 
-/** A collapsed card for one tool call and its result. */
+const clip = (text: string) =>
+	text.length > MAX_RESULT_CHARS
+		? `${text.slice(0, MAX_RESULT_CHARS)}\n… ${text.length - MAX_RESULT_CHARS} more characters`
+		: text;
+
+const parseArgs = (args: string): unknown => {
+	try {
+		return JSON.parse(args);
+	} catch {
+		return undefined;
+	}
+};
+
+/** One file's change, as added and removed lines. */
+function DiffView({ diff }: { diff: HarnessDiff }) {
+	const lines = diffLines(diff.oldText, diff.newText);
+	const shown = lines.slice(0, MAX_DIFF_LINES);
+	return (
+		<View style={styles.diff}>
+			<Text style={styles.diffPath} numberOfLines={1} ellipsizeMode="head">
+				{diff.oldText === undefined ? `New file: ${diff.path}` : diff.path}
+			</Text>
+			<ScrollView horizontal style={styles.codeScroll} nestedScrollEnabled>
+				<View style={styles.diffLines}>
+					{shown.map((l, i) => (
+						<Text
+							key={i}
+							style={[
+								styles.code,
+								styles.diffLine,
+								l.sign === "+" && styles.added,
+								l.sign === "-" && styles.removed,
+							]}
+							selectable
+						>
+							{`${l.sign} ${l.text}`}
+						</Text>
+					))}
+					{lines.length > shown.length ? (
+						<Text style={[styles.code, styles.diffLine]}>… {lines.length - shown.length} more lines</Text>
+					) : null}
+				</View>
+			</ScrollView>
+		</View>
+	);
+}
+
+/**
+ * A collapsed card for one tool call and its result. A harness result (an
+ * ACP tool) shows its command and output, its file changes, or the file it
+ * read, as the web UI does.
+ */
 export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }> }) {
 	const [open, setOpen] = useState(false);
 	const done = block.result !== undefined;
-	const summary = summarizeArgs(block.args);
 	const result = block.result ?? "";
+	const harness = parseHarnessResult(block.result);
+	const command = harnessCommand(parseArgs(block.args));
+	const path = toolPath(block.args, harness);
+	const failed = block.isError || harness?.status === "failed";
+	const summary =
+		harness?.kind === "execute" || (!harness && command)
+			? command || summarizeArgs(block.args)
+			: path ?? summarizeArgs(block.args);
 	return (
 		<View style={styles.tool}>
 			<Pressable
@@ -60,21 +131,46 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 				style={styles.toolHeader}
 				accessibilityRole="button"
 				accessibilityState={{ expanded: open }}
-				accessibilityLabel={`Tool ${block.name}${block.isError ? ", failed" : done ? "" : ", running"}`}
+				accessibilityLabel={`Tool ${block.name}${failed ? ", failed" : done ? "" : ", running"}`}
 			>
 				<View
 					style={[
 						styles.toolDot,
-						{ backgroundColor: block.isError ? colors.danger : done ? colors.success : colors.warning },
+						{ backgroundColor: failed ? colors.danger : done ? colors.success : colors.warning },
 					]}
 				/>
-				<Text style={styles.toolName}>{block.name}</Text>
+				<Text style={styles.toolName} numberOfLines={1}>
+					{block.name}
+				</Text>
 				<Text style={styles.toolSummary} numberOfLines={1}>
 					{summary}
 				</Text>
+				{harness && harness.diffs.length > 0 ? (
+					<Text style={styles.badge}>
+						{harness.diffs.length === 1 ? "1 file" : `${harness.diffs.length} files`}
+					</Text>
+				) : null}
 				<Text style={styles.chevron}>{open ? "▾" : "▸"}</Text>
 			</Pressable>
-			{open ? (
+			{open && harness ? (
+				<View style={styles.toolBody}>
+					{harness.kind === "execute" && command ? (
+						<Text style={[styles.code, styles.commandLine]} selectable>
+							$ {command}
+						</Text>
+					) : null}
+					{harness.diffs.map((d, i) => (
+						<DiffView key={`${i}-${d.path}`} diff={d} />
+					))}
+					{harness.text || harness.diffs.length === 0 ? (
+						<ScrollView style={styles.codeScroll} nestedScrollEnabled>
+							<Text style={[styles.code, failed && { color: colors.danger }]} selectable>
+								{clip(harness.text) || "(no output)"}
+							</Text>
+						</ScrollView>
+					) : null}
+				</View>
+			) : open ? (
 				<View style={styles.toolBody}>
 					{block.args ? (
 						<ScrollView style={styles.codeScroll} nestedScrollEnabled>
@@ -86,9 +182,7 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 					{done ? (
 						<ScrollView style={styles.codeScroll} nestedScrollEnabled>
 							<Text style={[styles.code, block.isError && { color: colors.danger }]} selectable>
-								{result.length > MAX_RESULT_CHARS
-									? `${result.slice(0, MAX_RESULT_CHARS)}\n… ${result.length - MAX_RESULT_CHARS} more characters`
-									: result || "(no output)"}
+								{clip(result) || "(no output)"}
 							</Text>
 						</ScrollView>
 					) : null}
@@ -123,6 +217,9 @@ export function BlockView({ block, live }: { block: LiveBlock; live: boolean }) 
 		case "reasoning":
 			return <ReasoningBlock text={block.text} live={live} />;
 		case "tool":
+			if (block.name === PERMISSION_TOOL) return <PermissionCard block={block} />;
+			if (SECRET_TOOLS.has(block.name)) return <SecretCard block={block} />;
+			if (block.name === PLAN_TOOL) return <PlanCard block={block} />;
 			return <ToolCard block={block} />;
 	}
 }
@@ -141,9 +238,17 @@ const styles = StyleSheet.create({
 		minHeight: 44,
 	},
 	toolDot: { width: 8, height: 8, borderRadius: 4 },
-	toolName: { fontFamily: fonts.mono, fontSize: 14, fontWeight: "600", color: colors.label },
+	toolName: { flexShrink: 1, maxWidth: "50%", fontFamily: fonts.mono, fontSize: 14, fontWeight: "600", color: colors.label },
 	toolSummary: { flex: 1, fontFamily: fonts.mono, fontSize: 14, color: colors.secondaryLabel },
 	chevron: { color: colors.tertiaryLabel, fontSize: 14 },
+	badge: { fontSize: 12, fontWeight: "600", color: colors.secondaryLabel },
+	commandLine: { backgroundColor: colors.tertiaryFill, borderRadius: 8 },
+	diff: { gap: space.xs },
+	diffPath: { fontFamily: fonts.mono, fontSize: 12, color: colors.secondaryLabel },
+	diffLines: { paddingVertical: space.xs },
+	diffLine: { paddingVertical: 0 },
+	added: { color: colors.success },
+	removed: { color: colors.danger },
 	toolBody: { paddingHorizontal: space.md, paddingBottom: space.md, gap: space.sm },
 	codeScroll: { maxHeight: 320, borderRadius: 8, backgroundColor: colors.tertiaryFill },
 	code: { fontFamily: fonts.mono, fontSize: 13, lineHeight: 18, color: colors.label, padding: space.sm },

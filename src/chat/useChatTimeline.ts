@@ -128,6 +128,15 @@ export const useChatTimeline = (chatId: string) => {
 		await interruptChat(client, chatId);
 	}, [client, chatId]);
 
+	// A turn that ends changes what only the chat itself reports (a harness's
+	// commands and context fill, a planned resume, the last error): read it
+	// again.
+	const refetchChat = chat.refetch;
+	useEffect(() => {
+		const s = timeline.status;
+		if (s === "waiting" || s === "paused" || s === "error") void refetchChat();
+	}, [timeline.status, refetchChat]);
+
 	// The stream's status is newer than the REST chat's status once it arrives.
 	const status = timeline.status ?? chat.data?.status;
 

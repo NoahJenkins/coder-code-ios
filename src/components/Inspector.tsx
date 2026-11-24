@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useGlobalSearchParams } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { getChat } from "@/api/chats";
+import { forkHarnessChat, getChat } from "@/api/chats";
+import { chatsQueryKey } from "@/chat/useChats";
 import type { Chat, ChatDiffStatus } from "@/api/typesGenerated";
 import { useClient, useSession } from "@/auth/session";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
@@ -78,9 +79,43 @@ function Settings({ chat }: { chat: Chat }) {
 	return null;
 }
 
+/**
+ * Starts a new chat from this harness chat's session (its history and the
+ * harness's own context), as the web UI's "Fork chat".
+ */
+function ForkChat({ chat }: { chat: Chat }) {
+	const client = useClient();
+	const queryClient = useQueryClient();
+	const { openChat } = useSplit();
+	const fork = useMutation({
+		mutationFn: () => forkHarnessChat(client, chat.id),
+		onSuccess: (forked) => {
+			void queryClient.invalidateQueries({ queryKey: chatsQueryKey });
+			openChat(forked.id);
+		},
+	});
+	return (
+		<>
+			<Pressable
+				onPress={() => fork.mutate()}
+				disabled={fork.isPending}
+				style={styles.action}
+				accessibilityRole="button"
+				accessibilityHint="Starts a new chat with this chat's harness session"
+			>
+				<Text style={styles.link}>Fork chat</Text>
+				{fork.isPending ? <ActivityIndicator size="small" /> : null}
+			</Pressable>
+			{fork.error ? <Text style={styles.error}>The chat was not forked: {fork.error.message}</Text> : null}
+		</>
+	);
+}
+
 function Details({ chat }: { chat: Chat }) {
 	const { state } = useSession();
 	const baseURL = state.status === "signedIn" ? state.baseURL : "";
+	const userId = state.status === "signedIn" ? state.user?.id : undefined;
+	const canFork = !!chat.harness && !chat.archived && (!userId || userId === chat.owner_id);
 	return (
 		<>
 			<View style={styles.section}>
@@ -97,6 +132,7 @@ function Details({ chat }: { chat: Chat }) {
 				>
 					<Text style={styles.link}>Open in the web UI</Text>
 				</Pressable>
+				{canFork ? <ForkChat chat={chat} /> : null}
 			</View>
 			{chat.diff_status ? <PullRequest diff={chat.diff_status} /> : null}
 			{chat.children.length > 0 ? (
@@ -164,6 +200,8 @@ const styles = StyleSheet.create({
 	diffStat: { fontSize: 15, fontWeight: "600", fontVariant: ["tabular-nums"] },
 	child: { flexDirection: "row", justifyContent: "space-between", gap: space.sm },
 	link: { color: colors.tint, fontSize: 15, paddingVertical: space.xs },
+	action: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44 },
+	error: { fontSize: 13, color: colors.danger },
 	sheetHeader: {
 		flexDirection: "row",
 		alignItems: "center",
