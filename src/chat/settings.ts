@@ -98,3 +98,19 @@ export const harnessValue = (option: ChatHarnessConfigOption, stored?: Readonly<
 /** The display name of an option's value. */
 export const harnessValueLabel = (option: ChatHarnessConfigOption, value: string): string =>
 	option.values.find((v) => v.id === value)?.name || value;
+
+/**
+ * The model a chat last ran with, as stored, for display. A model that the
+ * user cannot pick now (disabled, or its provider unavailable) is marked so.
+ */
+export const lastModelLabel = (
+	catalog: OrganizationChatModelsResponse | undefined,
+	choices: readonly ModelChoice[],
+	id: string | undefined,
+): string | undefined => {
+	if (!id || id === NIL_UUID || !catalog) return undefined;
+	const model = catalog.models.find((m) => m.id === id);
+	if (!model) return "Unavailable model";
+	const label = model.display_name || model.model;
+	return choices.some((c) => c.id === id) ? label : `${label} (unavailable)`;
+};

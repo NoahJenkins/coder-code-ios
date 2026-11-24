@@ -356,6 +356,50 @@ describe("sign-out and push registration", () => {
 		);
 	});
 
+	it("deletes a late registration whose queue write outlasts the rest of the cleanup", async () => {
+		mockStore.set("coder.push.device.v1", "row-s");
+		mockStore.set("coder.push.device-generation.v1", "1");
+		const store = jest.requireMock<{ setItemAsync: jest.Mock }>("expo-secure-store");
+		let finishWrite: () => void = () => undefined;
+		const slowWrite = new Promise<void>((resolve) => (finishWrite = resolve));
+		store.setItemAsync.mockImplementation(async (k: string, v: string) => {
+			if (k === "coder.push.pending-deletes.v1") await slowWrite;
+			mockStore.set(k, v);
+		});
+		let finishPost: (v: unknown) => void = () => undefined;
+		let finishDelete: (v: unknown) => void = () => undefined;
+		const deletes: string[] = [];
+		const client = fakeClient(
+			(method, path) => {
+				if (method === "POST") return new Promise((resolve) => (finishPost = resolve));
+				deletes.push(path);
+				if (path.endsWith("/1")) return new Promise((resolve) => (finishDelete = resolve));
+				return Promise.resolve(undefined);
+			},
+			"https://slow-queue.example.com",
+		);
+		try {
+			void push.registerForPush(client);
+			await new Promise((r) => setTimeout(r, 0));
+			void push.cancelPushRegistration();
+			const signOut = push.unregisterPush(client);
+			await new Promise((r) => setTimeout(r, 0));
+			// The POST finishes; its queue write stalls.
+			finishPost({ id: "row-n", generation: 2 });
+			await new Promise((r) => setTimeout(r, 10));
+			// The rest of the cleanup ends during that write.
+			finishDelete(undefined);
+			await new Promise((r) => setTimeout(r, 10));
+			finishWrite();
+			await signOut;
+			expect(deletes).toContain("/api/v2/users/me/push-devices/row-n/registrations/2");
+		} finally {
+			store.setItemAsync.mockImplementation(async (k: string, v: string) => {
+				mockStore.set(k, v);
+			});
+		}
+	});
+
 	it("lets a registration go ahead of a stalled conditional retry", async () => {
 		mockStore.set(
 			"coder.push.pending-deletes.v1",

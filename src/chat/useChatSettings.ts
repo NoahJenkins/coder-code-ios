@@ -1,11 +1,11 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { getChatHarnesses, getChatModels, updateChatHarness } from "@/api/chats";
 import type { Chat, ChatHarnessConfigOption } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
-import { type ModelChoice, harnessValue, modelChoices, pickEffort, pickModel } from "./settings";
+import { type ModelChoice, harnessValue, lastModelLabel, modelChoices, pickEffort, pickModel } from "./settings";
 
 /** The values a message to the built-in agent carries. */
 export interface MessageSettings {
@@ -20,6 +20,10 @@ export type ChatSettings =
 			models: readonly ModelChoice[];
 			model: ModelChoice | undefined;
 			effort: string | undefined;
+			/** The model the chat last ran with, as stored (not the next message's). */
+			lastModel: string | undefined;
+			/** The reasoning effort the chat last ran with, as stored. */
+			lastEffort: string | undefined;
 			loading: boolean;
 			error: string | null;
 			setModel: (id: string) => void;
@@ -31,11 +35,14 @@ export type ChatSettings =
 			kind: "harness";
 			options: readonly ChatHarnessConfigOption[];
 			value: (option: ChatHarnessConfigOption) => string;
+			/** The option that is changing now, if any. */
 			pending: string | null;
+			/** True while any change for this chat runs: one change at a time. */
+			busy: boolean;
 			loading: boolean;
 			error: string | null;
 			/** Applies one option to the harness session at once (running or idle). */
-			set: (optionId: string, value: string) => Promise<void>;
+			set: (optionId: string, value: string) => void;
 	  };
 
 /**
@@ -49,8 +56,22 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 	const harness = chat?.harness;
 	const [chosenModel, setChosenModel] = useState<string | undefined>();
 	const [chosenEffort, setChosenEffort] = useState<string | undefined>();
-	const [pending, setPending] = useState<string | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	// One harness change at a time per chat, also across screens: a later
+	// response must not overwrite a newer value with an older one. The scope
+	// runs them in order; the bar also waits until the running one ends.
+	const harnessKey = ["chat-harness", chat?.id] as const;
+	const harnessChange = useMutation({
+		mutationKey: harnessKey,
+		scope: { id: `chat-harness:${chat?.id}` },
+		mutationFn: ({ chatId, optionId, value }: { chatId: string; optionId: string; value: string }) =>
+			updateChatHarness(client, chatId, { config: { [optionId]: value } }),
+		onSuccess: (updated, { chatId }) => {
+			queryClient.setQueryData<Chat>(["chat", chatId], (prev) => (prev ? { ...prev, harness: updated } : prev));
+		},
+		// Read the chat again: the server's copy is the one that counts.
+		onSettled: (_data, _error, { chatId }) => queryClient.invalidateQueries({ queryKey: ["chat", chatId] }),
+	});
+	const changing = useIsMutating({ mutationKey: harnessKey }) > 0;
 	const catalog = useQuery({
 		queryKey: ["chat-models", chat?.organization_id],
 		queryFn: ({ signal }) => getChatModels(client, chat?.organization_id as string, signal),
@@ -72,20 +93,17 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 			kind: "harness",
 			options: offered?.config_options ?? [],
 			value: (option) => harnessValue(option, harness.config),
-			pending,
+			pending: harnessChange.isPending ? harnessChange.variables.optionId : null,
+			busy: changing,
 			loading: harnesses.isLoading,
-			error: error ?? (harnesses.error ? (harnesses.error as Error).message : null),
-			set: async (optionId, value) => {
-				setPending(optionId);
-				setError(null);
-				try {
-					const updated = await updateChatHarness(client, chat.id, { config: { [optionId]: value } });
-					queryClient.setQueryData<Chat>(["chat", chat.id], (prev) => (prev ? { ...prev, harness: updated } : prev));
-				} catch (err) {
-					setError(err instanceof Error ? err.message : "The setting did not change.");
-				} finally {
-					setPending(null);
-				}
+			error: harnessChange.error
+				? harnessChange.error.message || "The setting did not change."
+				: harnesses.error
+					? (harnesses.error as Error).message
+					: null,
+			set: (optionId, value) => {
+				if (changing) return;
+				harnessChange.mutate({ chatId: chat.id, optionId, value });
 			},
 		};
 	}
@@ -101,6 +119,8 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 		models,
 		model,
 		effort,
+		lastModel: lastModelLabel(catalog.data, models, chat.last_model_config_id),
+		lastEffort: chat.last_reasoning_effort || undefined,
 		loading: catalog.isLoading,
 		error: catalog.error ? (catalog.error as Error).message : null,
 		setModel: setChosenModel,

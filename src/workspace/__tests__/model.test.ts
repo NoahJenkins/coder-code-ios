@@ -660,6 +660,28 @@ describe("round-13 rules", () => {
 		expect((await simulateBuild(render([cpu]), "v", { cpu: "2" }, {}, "start", rules)).errors.cpu).toBeUndefined();
 	});
 
+	it("shares the static-preview bound check with Create", () => {
+		const { importBoundsError, isStaticPreview } = jest.requireActual<typeof import("../model")>("../model");
+		const cpu = { ...base, name: "cpu", type: "number", required: false, value: { value: "2", valid: true } };
+		const rules = [param({ name: "cpu", type: "number", validation_max: 8 })];
+		expect(
+			isStaticPreview([
+				{
+					severity: "warning",
+					summary: "This template version is missing required metadata to support dynamic parameters.",
+					detail: "",
+				},
+			] as never),
+		).toBe(true);
+		expect(isStaticPreview([])).toBe(false);
+		expect(importBoundsError(cpu as never, rules, "9", undefined)).toBe("Use 8 or less.");
+		expect(importBoundsError(cpu as never, rules, "8", undefined)).toBeNull();
+		// A preview that has its own rule keeps it.
+		expect(
+			importBoundsError({ ...cpu, validations: [{ validation_max: 100 }] } as never, rules, "9", undefined),
+		).toBeNull();
+	});
+
 	it("asks again for stored text the preview changed when its rule cannot run here", async () => {
 		const evaluate = render([
 			{

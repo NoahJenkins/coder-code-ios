@@ -32,7 +32,9 @@ function Field({
 }) {
 	const label = param.display_name || param.name;
 	const isList = isListParameter(param);
-	const isBool = param.type === "bool";
+	// A bool with declared options (for example "0" and "1") picks one of
+	// them and sends its exact value; a switch would send "true" or "false".
+	const isBool = param.type === "bool" && param.options.length === 0;
 
 	let control: React.ReactNode;
 	if (isBool) {

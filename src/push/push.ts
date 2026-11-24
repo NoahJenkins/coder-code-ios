@@ -302,16 +302,18 @@ const registerOnce = async (
 			// waited for it). Queue the new row for deletion instead of
 			// keeping it.
 			const entry = { baseURL: client.baseURL, deviceId: device.id, generation: device.generation };
-			await withQueue(async () => {
+			const queued = withQueue(async () => {
 				const pending = await readPending();
 				if (!pending.some((p) => samePending(p, entry))) await writePending([...pending, entry]);
 			}).catch(() => undefined);
 			// A sign-out of this deployment still running (with a session that
-			// can authenticate) deletes it now, within its time limit.
+			// can authenticate) deletes it now, within its time limit. Join it
+			// before the queue write: the cleanup can end during that write.
 			if (cleanup && cleanup.baseURL === client.baseURL) {
 				const { client: live } = cleanup;
-				cleanup.tasks.push(retryPendingDeletes(live, live.baseURL).catch(() => undefined));
+				cleanup.tasks.push(queued.then(() => retryPendingDeletes(live, live.baseURL)).catch(() => undefined));
 			}
+			await queued;
 			return { status: "unavailable" };
 		}
 		await SecureStore.setItemAsync(DEVICE_KEY, device.id);
