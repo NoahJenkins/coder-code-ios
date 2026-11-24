@@ -43,7 +43,7 @@ function SegmentedControl({ value, onChange }: { value: Section; onChange: (s: S
 
 /** The first column: chats or workspaces, with search and a New button. */
 export function Sidebar() {
-	const { section, setSection } = useSplit();
+	const { section, setSection, openUsage } = useSplit();
 	const { state, signOut } = useSession();
 	const client = useClient();
 	// One search text per section, so switching does not lose it.
@@ -130,6 +130,15 @@ export function Sidebar() {
 					{user ? `${user.username} · ` : ""}
 					{state.status === "signedIn" ? new URL(state.baseURL).host : ""}
 				</Text>
+				<Pressable
+					onPress={openUsage}
+					accessibilityRole="button"
+					accessibilityLabel="Usage"
+					accessibilityHint="Shows the subscription limits of your coding agents"
+					hitSlop={10}
+				>
+					<SymbolView name="gauge.with.dots.needle.33percent" size={20} tintColor={colors.tint} />
+				</Pressable>
 				<Pressable
 					onPress={chooseDisplay}
 					accessibilityRole="button"

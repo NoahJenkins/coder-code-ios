@@ -25,6 +25,8 @@ interface SplitContextValue {
 	setSection: (section: Section) => void;
 	openChat: (chatId: string) => void;
 	openWorkspace: (workspaceId: string) => void;
+	/** Opens the harness subscription limits. */
+	openUsage: () => void;
 	/** Goes back to the list, for example after a workspace is deleted. */
 	showList: () => void;
 }
@@ -50,6 +52,11 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 		ref.current?.show("secondary");
 	}, []);
 
+	const openUsage = useCallback(() => {
+		router.navigate("/usage");
+		ref.current?.show("secondary");
+	}, []);
+
 	const showList = useCallback(() => {
 		router.navigate("/");
 		ref.current?.show("primary");
@@ -66,9 +73,10 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 			setSection,
 			openChat,
 			openWorkspace,
+			openUsage,
 			showList,
 		}),
-		[collapsed, inspectorOpen, section, openChat, openWorkspace, showList],
+		[collapsed, inspectorOpen, section, openChat, openWorkspace, openUsage, showList],
 	);
 	return <SplitContext.Provider value={value}>{children}</SplitContext.Provider>;
 }
