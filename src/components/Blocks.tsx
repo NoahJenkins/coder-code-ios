@@ -58,6 +58,7 @@ const summarizeArgs = (args: string): string => {
 
 const MAX_RESULT_CHARS = 4_000;
 const MAX_DIFF_LINES = 400;
+const MAX_WHOLE_FILE_LINES = 5_000;
 
 const clip = (text: string) =>
 	text.length > MAX_RESULT_CHARS
@@ -80,7 +81,8 @@ function DiffView({ diff }: { diff: HarnessDiff }) {
 	const [whole, setWhole] = useState(false);
 	const lines = diffLines(diff.oldText, diff.newText);
 	const items: DiffItem[] = whole ? lines : diffHunks(lines);
-	const shown = items.slice(0, MAX_DIFF_LINES);
+	// The whole file can be long; the preview stays short.
+	const shown = items.slice(0, whole ? MAX_WHOLE_FILE_LINES : MAX_DIFF_LINES);
 	const hidden = items.length - shown.length;
 	const hasGaps = !whole && items.some((it) => "gap" in it);
 	return (

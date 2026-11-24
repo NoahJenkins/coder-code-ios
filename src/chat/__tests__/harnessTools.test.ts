@@ -134,6 +134,16 @@ describe("harness results", () => {
 				}),
 			)?.text,
 		).toBe("real");
+		expect(
+			parseHarnessResult(
+				JSON.stringify({
+					kind: "execute",
+					status: "completed",
+					content: [{ type: "content", content: { type: "text", text: "```\n\n```" } }],
+					output: { stdout: "tests failed" },
+				}),
+			)?.text,
+		).toBe("tests failed");
 		expect(parseHarnessResult(undefined)).toBeNull();
 	});
 });

@@ -190,9 +190,8 @@ export const parseHarnessResult = (result: string | undefined): HarnessToolResul
 		if (item?.type === "content") {
 			const inner = item.content as Json | undefined;
 			// Each block loses its own fence; empty blocks fall back to the output.
-			if (inner?.type === "text" && typeof inner.text === "string" && inner.text.trim() !== "") {
-				texts.push(unfence(inner.text));
-			}
+			const text = inner?.type === "text" && typeof inner.text === "string" ? unfence(inner.text) : "";
+			if (text.trim() !== "") texts.push(text);
 		} else if (item?.type === "diff" && typeof item.path === "string" && typeof item.newText === "string") {
 			diffs.push({
 				path: item.path,
