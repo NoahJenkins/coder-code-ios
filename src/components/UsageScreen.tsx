@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { getChatHarnesses, getHarnessRateLimits, refreshHarnessRateLimits } from "@/api/chats";
@@ -15,6 +15,8 @@ const rateLimitsKey = ["harness-rate-limits"] as const;
 
 const time = (d: Date | string) =>
 	new Date(d).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+const SEVERITY_TEXT: Record<Severity, string> = { normal: "", warning: ", near the limit", exceeded: ", limit reached" };
 
 const barColor = (s: Severity) => (s === "exceeded" ? colors.danger : s === "warning" ? colors.warning : colors.tint);
 
@@ -38,9 +40,12 @@ function LimitWindow({ row, provider, now }: { row: LimitRow; provider: string; 
 				accessible
 				accessibilityRole="progressbar"
 				accessibilityLabel={`${provider} ${row.name}`}
-				accessibilityValue={
-					row.remaining === undefined ? { text: row.status } : { min: 0, max: 100, now: Math.round(row.remaining) }
-				}
+				accessibilityValue={{
+					text:
+						row.remaining === undefined
+							? row.status
+							: `${Math.round(row.remaining)} percent remaining${SEVERITY_TEXT[row.severity]}`,
+				}}
 			>
 				{row.remaining !== undefined ? (
 					<View
@@ -94,37 +99,62 @@ export function UsageScreen() {
 		mutationFn: async (): Promise<string[]> => {
 			const { workspaces } = await listWorkspaces(client);
 			const running = workspaces.filter((w) => w.latest_build.status === "running");
-			// The first running workspace that offers each harness without an error.
-			const where = new Map<string, { workspaceId: string; workspace: string; name: string }>();
+			if (running.length === 0) return ["No workspace is running. Start one that offers a harness, then refresh."];
+			const lines: string[] = [];
+			// Every running workspace that offers each harness without an error,
+			// in list order: a refresh tries the next one when one cannot read.
+			const sources = new Map<string, { name: string; workspaces: { id: string; name: string }[] }>();
 			const lists = await Promise.allSettled(running.map((w) => getChatHarnesses(client, w.id)));
 			lists.forEach((list, i) => {
-				if (list.status !== "fulfilled") return;
+				if (list.status !== "fulfilled") {
+					const why = list.reason instanceof Error ? list.reason.message : "unknown error";
+					lines.push(`${running[i].name}: its harnesses did not load (${why}).`);
+					return;
+				}
 				for (const h of list.value) {
-					if (h.error || where.has(h.slug)) continue;
-					where.set(h.slug, { workspaceId: running[i].id, workspace: running[i].name, name: h.display_name || h.slug });
+					if (h.error) continue;
+					const entry = sources.get(h.slug) ?? { name: h.display_name || h.slug, workspaces: [] };
+					entry.workspaces.push({ id: running[i].id, name: running[i].name });
+					sources.set(h.slug, entry);
 				}
 			});
-			if (where.size === 0) return ["No running workspace offers a harness. Start one, then refresh."];
-			const done = await Promise.allSettled(
-				[...where].map(([slug, w]) => refreshHarnessRateLimits(client, { workspace_id: w.workspaceId, harness_slug: slug })),
-			);
-			return [...where.values()].map((w, i) => {
-				const r = done[i];
-				if (r.status === "rejected") {
-					const message = r.reason instanceof Error ? r.reason.message : "The read failed.";
-					return `${w.name}: ${message} The saved reading has not been replaced.`;
+			if (sources.size === 0 && lines.length === 0) {
+				return ["No running workspace offers a harness that can start."];
+			}
+			const refreshOne = async (slug: string, source: { name: string; workspaces: { id: string; name: string }[] }) => {
+				const problems: string[] = [];
+				let unsupported = false;
+				for (const w of source.workspaces) {
+					try {
+						const r = await refreshHarnessRateLimits(client, { workspace_id: w.id, harness_slug: slug });
+						if (!r.unsupported) return `${source.name}: updated from ${w.name}.`;
+						unsupported = true;
+					} catch (err) {
+						problems.push(`${w.name}: ${err instanceof Error ? err.message : "the read failed"}`);
+					}
 				}
-				return r.value.unsupported
-					? `${w.name}: a separate limits read is not supported. Showing any saved reading.`
-					: `${w.name}: updated from ${w.workspace}.`;
-			});
+				if (problems.length > 0) {
+					return `${source.name}: not updated (${problems.join("; ")}). The saved reading has not been replaced.`;
+				}
+				return unsupported
+					? `${source.name}: a separate limits read is not supported. Showing any saved reading.`
+					: `${source.name}: not updated.`;
+			};
+			const results = await Promise.all([...sources].map(([slug, source]) => refreshOne(slug, source)));
+			return [...results, ...lines];
 		},
 		onSuccess: setResults,
 		onError: (err) => setResults([err instanceof Error ? err.message : "The refresh failed."]),
 		onSettled: () => void queryClient.invalidateQueries({ queryKey: rateLimitsKey }),
 	});
 
-	const now = new Date();
+	// A clock of its own (as the web page), so a window that resets between
+	// polls stops showing its old reading.
+	const [now, setNow] = useState(() => new Date());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(new Date()), 30_000);
+		return () => clearInterval(timer);
+	}, []);
 	const latest = latestRateLimits(reports.data ?? []).filter((r) => r.limits.length > 0);
 
 	return (
