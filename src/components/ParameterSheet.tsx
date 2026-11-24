@@ -5,6 +5,7 @@ import { ActivityIndicator, Keyboard, KeyboardAvoidingView, Modal, Pressable, Sc
 import type { WorkspaceBuildParameter } from "@/api/typesGenerated";
 import { evaluateDynamicParameters } from "@/api/workspaces";
 import { useClient } from "@/auth/session";
+import { useSheetInsets } from "@/layout/useSheetInsets";
 import { useDebounced } from "@/lib/useDebounced";
 import {
 	dropRetiredOptions,
@@ -306,6 +307,7 @@ export function ParameterSheet({
 	onSubmit: (values: WorkspaceBuildParameter[]) => void;
 	onClose: () => void;
 }) {
+	const sheetInsets = useSheetInsets();
 	return (
 		// While an update runs it can still stop the workspace, so the form
 		// cannot be closed until it finishes.
@@ -317,7 +319,7 @@ export function ParameterSheet({
 				if (!busy) onClose();
 			}}
 		>
-			<KeyboardAvoidingView behavior="padding" style={styles.root}>
+			<KeyboardAvoidingView behavior="padding" style={[styles.root, sheetInsets]}>
 				<View style={styles.header}>
 					<Pressable
 						onPress={onClose}

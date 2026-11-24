@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
+import { SymbolView } from "expo-symbols";
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 
 import { answerChatSecret, answerHarnessPermission } from "@/api/chats";
@@ -47,7 +48,11 @@ export function PermissionCard({ block }: { block: ToolBlock }) {
 	return (
 		<View style={[styles.card, pending && styles.cardWaiting]} accessibilityRole="summary">
 			<View style={styles.headerRow}>
-				<Text style={styles.icon}>{pending ? "⏸" : chosen?.kind.startsWith("allow") ? "✓" : "✕"}</Text>
+				<SymbolView
+					name={pending ? "exclamationmark.shield" : chosen?.kind.startsWith("allow") ? "checkmark.shield" : "xmark.shield"}
+					size={18}
+					tintColor={pending ? colors.warning : chosen?.kind.startsWith("allow") ? colors.success : colors.secondaryLabel}
+				/>
 				<Text style={styles.heading}>{heading}</Text>
 				{pending && send.isPending ? <ActivityIndicator size="small" /> : null}
 			</View>
@@ -115,7 +120,7 @@ export function SecretCard({ block }: { block: ToolBlock }) {
 	return (
 		<View style={[styles.card, !status && styles.cardWaiting]}>
 			<View style={styles.headerRow}>
-				<Text style={styles.icon}>🔑</Text>
+				<SymbolView name="key" size={18} tintColor={status ? colors.secondaryLabel : colors.warning} />
 				<Text style={styles.heading}>
 					{status === "provided"
 						? `Secret sent: ${request.label}`
@@ -225,7 +230,6 @@ const styles = StyleSheet.create({
 	},
 	cardWaiting: { borderWidth: 1, borderColor: colors.warning },
 	headerRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
-	icon: { fontSize: 15, color: colors.secondaryLabel },
 	heading: { flex: 1, fontSize: 15, fontWeight: "600", color: colors.label },
 	command: {
 		fontFamily: fonts.mono,

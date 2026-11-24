@@ -26,6 +26,7 @@ import {
 } from "@/chat/settings";
 import { chatsQueryKey } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
+import { useSheetInsets } from "@/layout/useSheetInsets";
 import { colors, space } from "@/theme";
 import { workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -49,6 +50,7 @@ export function NewChatSheet({
 	const { state } = useSession();
 	const queryClient = useQueryClient();
 	const { openChat } = useSplit();
+	const sheetInsets = useSheetInsets();
 	const [workspace, setWorkspace] = useState<Workspace | null>(initialWorkspace);
 	const [harnessChoice, setHarness] = useState(BUILT_IN);
 	const [approvals, setApprovals] = useState<ChatHarnessPermissionMode>("auto");
@@ -175,7 +177,7 @@ export function NewChatSheet({
 
 	return (
 		<Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-			<KeyboardAvoidingView behavior="padding" style={styles.root}>
+			<KeyboardAvoidingView behavior="padding" style={[styles.root, sheetInsets]}>
 				<View style={styles.header}>
 					<Pressable onPress={onClose} hitSlop={8} accessibilityRole="button">
 						<Text style={styles.link}>Cancel</Text>

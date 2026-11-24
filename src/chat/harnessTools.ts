@@ -178,7 +178,10 @@ const outputText = (output: unknown): string => {
  */
 export const parseHarnessResult = (result: string | undefined): HarnessToolResult | null => {
 	const r = parseObject(result);
-	if (!r || !["kind", "locations", "content", "status"].every((k) => k in r)) return null;
+	// coderd stores `{kind, status, output, content, locations}` and can
+	// leave out the empty ones; built-in tool results have no kind and status.
+	if (!r || typeof r.kind !== "string" || typeof r.status !== "string") return null;
+	if (!["content", "locations", "output"].some((k) => k in r)) return null;
 	const content = Array.isArray(r.content) ? (r.content as Json[]) : [];
 	const texts: string[] = [];
 	const diffs: HarnessDiff[] = [];
@@ -221,9 +224,11 @@ export interface DiffLine {
  * back to all old lines removed and all new lines added.
  */
 export const diffLines = (oldText: string | undefined, newText: string): DiffLine[] => {
-	const b = newText.split("\n");
+	// A file's final newline is not a line of its own.
+	const lines = (text: string) => (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
+	const b = lines(newText);
 	if (oldText === undefined) return b.map((text) => ({ sign: "+", text }));
-	const a = oldText.split("\n");
+	const a = lines(oldText);
 	if (a.length * b.length > 250_000) {
 		return [...a.map((text) => ({ sign: "-" as const, text })), ...b.map((text) => ({ sign: "+" as const, text }))];
 	}

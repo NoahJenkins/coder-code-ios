@@ -142,7 +142,12 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 				<Text style={styles.toolName} numberOfLines={1}>
 					{block.name}
 				</Text>
-				<Text style={styles.toolSummary} numberOfLines={1}>
+				<Text
+					style={styles.toolSummary}
+					numberOfLines={1}
+					// A path's end (the file name) is the useful part.
+					ellipsizeMode={summary === path ? "head" : "tail"}
+				>
 					{summary}
 				</Text>
 				{harness && harness.diffs.length > 0 ? (

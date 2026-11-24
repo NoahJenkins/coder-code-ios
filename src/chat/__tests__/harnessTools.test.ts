@@ -97,6 +97,15 @@ describe("harness results", () => {
 		const result = JSON.stringify({ status: "completed", kind: "other", locations: [], content: [], output: { stdout: "hi" } });
 		expect(parseHarnessResult(result)?.text).toBe("hi");
 		expect(parseHarnessResult(JSON.stringify({ output: "x" }))).toBeNull();
+		// As stored, without the empty fields.
+		const stored = JSON.stringify({
+			kind: "execute",
+			status: "completed",
+			output: { output: "ok  all tests passed", exit_code: 0 },
+			content: [{ type: "content", content: { type: "text", text: "ok  all tests passed" } }],
+		});
+		expect(parseHarnessResult(stored)?.text).toBe("ok  all tests passed");
+		expect(parseHarnessResult(JSON.stringify({ kind: "execute", status: "failed", output: { output: "boom" } }))?.text).toBe("boom");
 		expect(parseHarnessResult(undefined)).toBeNull();
 	});
 });

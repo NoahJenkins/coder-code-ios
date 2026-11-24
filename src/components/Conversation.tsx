@@ -170,7 +170,9 @@ export function Conversation({ chatId }: { chatId: string }) {
 						onEndReachedThreshold={0.5}
 						contentContainerStyle={styles.list}
 						keyboardDismissMode="interactive"
-						maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
+						// Keep the place when older rows load, but follow new rows
+						// (a reply, a permission request) while the newest is in view.
+						maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
 						ListEmptyComponent={<Text style={styles.empty}>No messages yet.</Text>}
 					/>
 				)}

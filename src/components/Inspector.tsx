@@ -12,7 +12,7 @@ import { useSplit } from "@/layout/split";
 import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
-import { effortLabel, harnessValueLabel } from "@/chat/settings";
+import { APPROVALS, effortLabel, harnessValueLabel } from "@/chat/settings";
 import { useChatSettings } from "@/chat/useChatSettings";
 
 import { statusLabel } from "./StatusBadge";
@@ -64,6 +64,7 @@ function Settings({ chat }: { chat: Chat }) {
 				{settings.options.map((option) => (
 					<Field key={option.id} label={option.name} value={harnessValueLabel(option, settings.value(option))} />
 				))}
+				<Field label="Approvals" value={APPROVALS.find((a) => a.id === settings.approvals)?.name} />
 			</>
 		);
 	}
