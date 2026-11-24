@@ -3,6 +3,7 @@ import { StyleSheet, useColorScheme, View } from "react-native";
 import Animated, {
 	cancelAnimation,
 	Easing,
+	ReduceMotion,
 	type SharedValue,
 	useAnimatedStyle,
 	useSharedValue,
@@ -82,7 +83,16 @@ const keyframes = (p: number, stops: readonly number[], vals: readonly number[],
 
 const startLoop = (clock: SharedValue<number>, ms: number) => {
 	clock.value = 0;
-	clock.value = withRepeat(withTiming(1, { duration: ms, easing: Easing.linear }), -1, false);
+	// The avatar follows Reduce Motion itself (useReduceMotion, which also
+	// sees a change while the app runs), so Reanimated must not use its own
+	// startup reading.
+	clock.value = withRepeat(
+		withTiming(1, { duration: ms, easing: Easing.linear, reduceMotion: ReduceMotion.Never }),
+		-1,
+		false,
+		undefined,
+		ReduceMotion.Never,
+	);
 };
 
 /**
@@ -117,7 +127,7 @@ export const AgentAvatar = memo(function AgentAvatar({
 		if (reduceMotion) return;
 		if (status === "interrupting") {
 			// The head settles once.
-			a.value = withTiming(1, { duration: 600, easing: easeOut });
+			a.value = withTiming(1, { duration: 600, easing: easeOut, reduceMotion: ReduceMotion.Never });
 			return;
 		}
 		const clocks = CLOCKS[status];

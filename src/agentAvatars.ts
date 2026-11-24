@@ -41,6 +41,8 @@ const keyFor = (userId: string) => `coder.agent-avatars.${userId}.v1`;
 const values = new Map<string, boolean>();
 const listeners = new Set<() => void>();
 const loading = new Set<string>();
+/** The newest write per user: only its failure may undo the choice. */
+const writes = new Map<string, number>();
 
 const subscribe = (listener: () => void) => {
 	listeners.add(listener);
@@ -76,11 +78,13 @@ export const useAgentAvatars = (userId: string | undefined) => {
 			if (!userId) return;
 			values.set(userId, next);
 			emit();
+			const write = (writes.get(userId) ?? 0) + 1;
+			writes.set(userId, write);
 			void SecureStore.setItemAsync(keyFor(userId), next ? "true" : "false").catch(() => {
 				// Not saved: go back to the saved value, unless a newer choice
-				// came meanwhile, so the screen does not show a choice that a
-				// relaunch would lose.
-				if (values.get(userId) === next) {
+				// came meanwhile (its own write decides), so the screen does not
+				// show a choice that a relaunch would lose.
+				if (writes.get(userId) === write) {
 					values.set(userId, !next);
 					emit();
 				}
