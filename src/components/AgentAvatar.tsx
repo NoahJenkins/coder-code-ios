@@ -5,7 +5,6 @@ import Animated, {
 	Easing,
 	type SharedValue,
 	useAnimatedStyle,
-	useReducedMotion,
 	useSharedValue,
 	withRepeat,
 	withTiming,
@@ -14,6 +13,7 @@ import Svg, { Circle, Ellipse, Line, Path, Rect } from "react-native-svg";
 
 import { avatarAppearance } from "@/agentAvatars";
 import type { ChatStatus } from "@/api/typesGenerated";
+import { useReduceMotion } from "@/layout/useReduceMotion";
 
 /*
  * A port of the web UI's agent avatar. The figure is drawn in a 24-unit
@@ -62,8 +62,10 @@ const VIEW_MIN = 1;
 const VIEW_SIZE = 22;
 const PAD = 2;
 
-const easeInOut = Easing.inOut(Easing.ease);
+// The CSS timing functions of the web keyframes.
+const easeInOut = Easing.bezierFn(0.42, 0, 0.58, 1);
 const cssEase = Easing.bezierFn(0.25, 0.1, 0.25, 1);
+const easeOut = Easing.bezierFn(0, 0, 0.58, 1);
 
 /** CSS-like keyframes: `values` at `stops` (0..1), eased per segment. */
 const keyframes = (p: number, stops: readonly number[], vals: readonly number[], ease: (t: number) => number) => {
@@ -100,7 +102,7 @@ export const AgentAvatar = memo(function AgentAvatar({
 	size?: number;
 }) {
 	const dark = useColorScheme() === "dark";
-	const reduceMotion = useReducedMotion();
+	const reduceMotion = useReduceMotion();
 	const { suit, accessory } = avatarAppearance(chatId);
 	const pose = POSES[status] ?? POSES.waiting;
 	const unit = size / VIEW_SIZE;
@@ -115,7 +117,7 @@ export const AgentAvatar = memo(function AgentAvatar({
 		if (reduceMotion) return;
 		if (status === "interrupting") {
 			// The head settles once.
-			a.value = withTiming(1, { duration: 600, easing: Easing.out(Easing.ease) });
+			a.value = withTiming(1, { duration: 600, easing: easeOut });
 			return;
 		}
 		const clocks = CLOCKS[status];
@@ -144,7 +146,8 @@ export const AgentAvatar = memo(function AgentAvatar({
 		if (status === "running") {
 			deg = reduceMotion ? 8 : keyframes(a.value, [0, 0.25, 0.7, 1], [0, -9, 8, 0], easeInOut);
 		} else if (status === "interrupting") {
-			deg = 6 * (1 - a.value);
+			// Without motion the web avatar has no settle, so no tilt.
+			deg = reduceMotion ? 0 : 6 * (1 - a.value);
 		} else if (status === "error") {
 			deg = -12;
 			y = 0.5;
@@ -168,7 +171,11 @@ export const AgentAvatar = memo(function AgentAvatar({
 	const lightStyle = useAnimatedStyle(() => {
 		let opacity = pose.dimLight ? 0.6 : 1;
 		if (!reduceMotion && status === "running") opacity = keyframes(b.value, [0, 0.5, 1], [1, 0.25, 1], easeInOut);
-		else if (!reduceMotion && status === "requires_action") opacity = b.value < 0.5 ? 1 : 0.25;
+		else if (!reduceMotion && status === "requires_action") {
+			// CSS steps(2) on each half of the 1 → 0.25 → 1 keyframes.
+			const p = b.value;
+			opacity = p < 0.25 ? 1 : p < 0.5 ? 0.625 : p < 0.75 ? 0.25 : 0.625;
+		}
 		return { opacity };
 	});
 

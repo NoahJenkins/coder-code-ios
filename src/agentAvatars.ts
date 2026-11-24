@@ -76,7 +76,15 @@ export const useAgentAvatars = (userId: string | undefined) => {
 			if (!userId) return;
 			values.set(userId, next);
 			emit();
-			void SecureStore.setItemAsync(keyFor(userId), next ? "true" : "false").catch(() => undefined);
+			void SecureStore.setItemAsync(keyFor(userId), next ? "true" : "false").catch(() => {
+				// Not saved: go back to the saved value, unless a newer choice
+				// came meanwhile, so the screen does not show a choice that a
+				// relaunch would lose.
+				if (values.get(userId) === next) {
+					values.set(userId, !next);
+					emit();
+				}
+			});
 		},
 		[userId],
 	);
