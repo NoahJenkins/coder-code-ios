@@ -11,6 +11,8 @@ import {
 import { useMarkdown } from "react-native-marked";
 
 import {
+	type DiffItem,
+	diffHunks,
 	diffLines,
 	type HarnessDiff,
 	harnessCommand,
@@ -70,33 +72,53 @@ const parseArgs = (args: string): unknown => {
 	}
 };
 
-/** One file's change, as added and removed lines. */
+/**
+ * One file's change: the changed lines with a few lines around them. The
+ * unchanged lines in between show as a gap; "Show whole file" shows all.
+ */
 function DiffView({ diff }: { diff: HarnessDiff }) {
+	const [whole, setWhole] = useState(false);
 	const lines = diffLines(diff.oldText, diff.newText);
-	const shown = lines.slice(0, MAX_DIFF_LINES);
+	const items: DiffItem[] = whole ? lines : diffHunks(lines);
+	const shown = items.slice(0, MAX_DIFF_LINES);
+	const hidden = items.length - shown.length;
+	const hasGaps = !whole && items.some((it) => "gap" in it);
 	return (
 		<View style={styles.diff}>
-			<Text style={styles.diffPath} numberOfLines={1} ellipsizeMode="head">
-				{diff.oldText === undefined ? `New file: ${diff.path}` : diff.path}
-			</Text>
+			<View style={styles.diffHeader}>
+				<Text style={styles.diffPath} numberOfLines={1} ellipsizeMode="head">
+					{diff.oldText === undefined ? `New file: ${diff.path}` : diff.path}
+				</Text>
+				{hasGaps || whole ? (
+					<Pressable onPress={() => setWhole((v) => !v)} hitSlop={8} accessibilityRole="button">
+						<Text style={styles.diffToggle}>{whole ? "Show changes" : "Show whole file"}</Text>
+					</Pressable>
+				) : null}
+			</View>
 			<ScrollView horizontal style={styles.codeScroll} nestedScrollEnabled>
 				<View style={styles.diffLines}>
-					{shown.map((l, i) => (
-						<Text
-							key={i}
-							style={[
-								styles.code,
-								styles.diffLine,
-								l.sign === "+" && styles.added,
-								l.sign === "-" && styles.removed,
-							]}
-							selectable
-						>
-							{`${l.sign} ${l.text}`}
-						</Text>
-					))}
-					{lines.length > shown.length ? (
-						<Text style={[styles.code, styles.diffLine]}>… {lines.length - shown.length} more lines</Text>
+					{shown.map((it, i) =>
+						"gap" in it ? (
+							<Text key={i} style={[styles.code, styles.diffLine, styles.diffGap]}>
+								{`  ⋯ ${it.gap} unchanged ${it.gap === 1 ? "line" : "lines"}`}
+							</Text>
+						) : (
+							<Text
+								key={i}
+								style={[
+									styles.code,
+									styles.diffLine,
+									it.sign === "+" && styles.added,
+									it.sign === "-" && styles.removed,
+								]}
+								selectable
+							>
+								{`${it.sign} ${it.text}`}
+							</Text>
+						),
+					)}
+					{hidden > 0 ? (
+						<Text style={[styles.code, styles.diffLine, styles.diffGap]}>… {hidden} more lines</Text>
 					) : null}
 				</View>
 			</ScrollView>
@@ -249,7 +271,10 @@ const styles = StyleSheet.create({
 	badge: { fontSize: 12, fontWeight: "600", color: colors.secondaryLabel },
 	commandLine: { backgroundColor: colors.tertiaryFill, borderRadius: 8 },
 	diff: { gap: space.xs },
-	diffPath: { fontFamily: fonts.mono, fontSize: 12, color: colors.secondaryLabel },
+	diffHeader: { flexDirection: "row", alignItems: "center", gap: space.sm },
+	diffPath: { flex: 1, fontFamily: fonts.mono, fontSize: 12, color: colors.secondaryLabel },
+	diffToggle: { fontSize: 13, color: colors.tint },
+	diffGap: { color: colors.tertiaryLabel },
 	diffLines: { paddingVertical: space.xs },
 	diffLine: { paddingVertical: 0 },
 	added: { color: colors.success },

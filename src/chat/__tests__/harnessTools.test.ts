@@ -2,6 +2,7 @@
 import {
 	compactTokens,
 	contextUsage,
+	diffHunks,
 	diffLines,
 	harnessCommand,
 	matchCommands,
@@ -91,6 +92,18 @@ describe("harness results", () => {
 			{ sign: "+", text: "c" },
 		]);
 		expect(diffLines(undefined, "x")).toEqual([{ sign: "+", text: "x" }]);
+		// A small edit deep in a large file stays exact and keeps its context.
+		const old = Array.from({ length: 2000 }, (_, i) => `line ${i}`);
+		const edited = old.map((l, i) => (i === 1500 ? "changed" : l));
+		const big = diffLines(old.join("\n"), edited.join("\n"));
+		expect(big.filter((l) => l.sign !== " ")).toEqual([
+			{ sign: "-", text: "line 1500" },
+			{ sign: "+", text: "changed" },
+		]);
+		const hunks = diffHunks(big);
+		expect(hunks[0]).toEqual({ gap: 1497 });
+		expect(hunks.filter((h) => !("gap" in h))).toHaveLength(8);
+		expect(hunks.at(-1)).toEqual({ gap: 496 });
 	});
 
 	it("falls back to the output, and ignores built-in results", () => {
@@ -106,6 +119,21 @@ describe("harness results", () => {
 		});
 		expect(parseHarnessResult(stored)?.text).toBe("ok  all tests passed");
 		expect(parseHarnessResult(JSON.stringify({ kind: "execute", status: "failed", output: { output: "boom" } }))?.text).toBe("boom");
+		// Empty fields and empty text blocks do not hide the output.
+		expect(
+			parseHarnessResult(JSON.stringify({ kind: "execute", status: "failed", output: { formatted_output: "", stdout: "tests failed" } }))
+				?.text,
+		).toBe("tests failed");
+		expect(
+			parseHarnessResult(
+				JSON.stringify({
+					kind: "execute",
+					status: "completed",
+					content: [{ type: "content", content: { type: "text", text: "" } }],
+					output: { output: "real" },
+				}),
+			)?.text,
+		).toBe("real");
 		expect(parseHarnessResult(undefined)).toBeNull();
 	});
 });

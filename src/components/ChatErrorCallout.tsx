@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 
 import { updateChatHarness } from "@/api/chats";
@@ -36,7 +36,14 @@ export function ChatErrorCallout({
 	const client = useClient();
 	const queryClient = useQueryClient();
 	const resumeAt = chat?.harness?.resume_at;
+	// The same key and scope as the chat's other harness changes
+	// (useChatSettings): they run one at a time, so an older response cannot
+	// bring back a canceled resume.
+	const harnessKey = ["chat-harness", chat?.id] as const;
+	const changing = useIsMutating({ mutationKey: harnessKey }) > 0;
 	const cancel = useMutation({
+		mutationKey: harnessKey,
+		scope: { id: `chat-harness:${chat?.id}` },
 		mutationFn: () => updateChatHarness(client, chat?.id ?? "", { cancel_resume: true }),
 		onSuccess: (updated) => {
 			queryClient.setQueryData<Chat>(["chat", chat?.id], (prev) =>
@@ -62,7 +69,7 @@ export function ChatErrorCallout({
 			{resumeAt && canChange ? (
 				<Pressable
 					onPress={() => cancel.mutate()}
-					disabled={cancel.isPending}
+					disabled={changing}
 					style={({ pressed }) => [styles.pill, pressed && styles.pressed]}
 					accessibilityRole="button"
 					accessibilityLabel={`Resumes ${resumeTime(resumeAt)}. Cancel the resume.`}

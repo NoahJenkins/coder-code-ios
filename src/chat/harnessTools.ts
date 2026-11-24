@@ -166,8 +166,9 @@ const outputText = (output: unknown): string => {
 	if (typeof output === "string") return output;
 	if (!output || typeof output !== "object") return "";
 	const o = output as Json;
+	// An empty field does not hide a later one with the output.
 	for (const key of ["formatted_output", "aggregated_output", "output", "stdout"]) {
-		if (typeof o[key] === "string") return o[key] as string;
+		if (typeof o[key] === "string" && (o[key] as string).trim() !== "") return o[key] as string;
 	}
 	return "";
 };
@@ -188,7 +189,10 @@ export const parseHarnessResult = (result: string | undefined): HarnessToolResul
 	for (const item of content) {
 		if (item?.type === "content") {
 			const inner = item.content as Json | undefined;
-			if (inner?.type === "text" && typeof inner.text === "string") texts.push(inner.text);
+			// Each block loses its own fence; empty blocks fall back to the output.
+			if (inner?.type === "text" && typeof inner.text === "string" && inner.text.trim() !== "") {
+				texts.push(unfence(inner.text));
+			}
 		} else if (item?.type === "diff" && typeof item.path === "string" && typeof item.newText === "string") {
 			diffs.push({
 				path: item.path,
@@ -201,7 +205,7 @@ export const parseHarnessResult = (result: string | undefined): HarnessToolResul
 	return {
 		status: str(r.status) ?? "",
 		kind: str(r.kind) ?? "",
-		text: texts.length > 0 ? unfence(texts.join("\n")) : outputText(r.output),
+		text: texts.length > 0 ? texts.join("\n") : outputText(r.output),
 		diffs,
 		path: str(locations[0]?.path),
 	};
@@ -228,7 +232,25 @@ export const diffLines = (oldText: string | undefined, newText: string): DiffLin
 	const lines = (text: string) => (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
 	const b = lines(newText);
 	if (oldText === undefined) return b.map((text) => ({ sign: "+", text }));
-	const a = lines(oldText);
+	const fullA = lines(oldText);
+	// Equal lines at the start and the end need no LCS, so a small edit in a
+	// large file stays exact.
+	let head = 0;
+	while (head < fullA.length && head < b.length && fullA[head] === b[head]) head++;
+	let tail = 0;
+	while (
+		tail < fullA.length - head &&
+		tail < b.length - head &&
+		fullA[fullA.length - 1 - tail] === b[b.length - 1 - tail]
+	) {
+		tail++;
+	}
+	const same = (from: number, to: number) => fullA.slice(from, to).map((text) => ({ sign: " " as const, text }));
+	const middle = diffMiddle(fullA.slice(head, fullA.length - tail), b.slice(head, b.length - tail));
+	return [...same(0, head), ...middle, ...same(fullA.length - tail, fullA.length)];
+};
+
+const diffMiddle = (a: string[], b: string[]): DiffLine[] => {
 	if (a.length * b.length > 250_000) {
 		return [...a.map((text) => ({ sign: "-" as const, text })), ...b.map((text) => ({ sign: "+" as const, text }))];
 	}
@@ -301,4 +323,32 @@ export const matchCommands = <C extends { name: string }>(text: string, commands
 	const starts = commands.filter((c) => c.name.toLowerCase().startsWith(q));
 	const contains = commands.filter((c) => !starts.includes(c) && c.name.toLowerCase().includes(q));
 	return [...starts, ...contains];
+};
+
+/** A shown diff line, or a gap of unchanged lines that the preview hides. */
+export type DiffItem = DiffLine | { gap: number };
+
+/**
+ * The changed lines with `context` unchanged lines around each change, as
+ * a review tool shows a diff. Unchanged runs in between become gaps.
+ */
+export const diffHunks = (lines: readonly DiffLine[], context = 3): DiffItem[] => {
+	const keep = new Array<boolean>(lines.length).fill(false);
+	lines.forEach((l, i) => {
+		if (l.sign === " ") return;
+		for (let j = Math.max(0, i - context); j <= Math.min(lines.length - 1, i + context); j++) keep[j] = true;
+	});
+	const out: DiffItem[] = [];
+	let gap = 0;
+	lines.forEach((l, i) => {
+		if (keep[i]) {
+			if (gap > 0) out.push({ gap });
+			gap = 0;
+			out.push(l);
+		} else {
+			gap++;
+		}
+	});
+	if (gap > 0) out.push({ gap });
+	return out;
 };

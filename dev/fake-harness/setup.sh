@@ -31,6 +31,10 @@ BIN=$HERE/bin/linux-amd64/fake-acp
 log() { printf '==> %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# The token goes to curl on stdin (printf is a shell builtin), not in its
+# arguments, so a process listing does not show it.
+auth_header() { printf 'Coder-Session-Token: %s\n' "$CODER_SESSION_TOKEN"; }
+
 load_token() {
   if [[ -z "${CODER_SESSION_TOKEN:-}" ]]; then
     [[ -n "${CODER_TOKEN_FILE:-}" ]] || die "set CODER_TOKEN_FILE (a file with an admin session token) or CODER_SESSION_TOKEN"
@@ -43,9 +47,9 @@ load_token() {
 api() { # api METHOD PATH [JSON]
   local method=$1 path=$2
   if [[ $# -ge 3 ]]; then
-    curl -sS -X "$method" -H "Coder-Session-Token: $CODER_SESSION_TOKEN" -H 'Content-Type: application/json' --data "$3" "$URL$path"
+    auth_header | curl -sS -X "$method" -H @- -H 'Content-Type: application/json' --data "$3" "$URL$path"
   else
-    curl -sS -X "$method" -H "Coder-Session-Token: $CODER_SESSION_TOKEN" "$URL$path"
+    auth_header | curl -sS -X "$method" -H @- "$URL$path"
   fi
 }
 
@@ -181,7 +185,7 @@ verify() {
   # A waiting request is only in the live stream (WebSocket), not in the
   # stored messages, until the turn ends. curl 7.86+ speaks ws://.
   for _ in $(seq 1 30); do
-    req=$(curl -sS -N --max-time 2 -H "Coder-Session-Token: $CODER_SESSION_TOKEN" "${URL/http/ws}/api/v2/chats/$chat/stream" 2>/dev/null |
+    req=$(auth_header | curl -sS -N --max-time 2 -H @- "${URL/http/ws}/api/v2/chats/$chat/stream" 2>/dev/null |
       jq -r '(if type == "array" then .[] else . end) | select(.type == "message_part") | .message_part.part | select(.tool_name == "acp_permission") | .args.id' 2>/dev/null | tail -1 || true)
     [[ -n "$req" ]] && break
   done
