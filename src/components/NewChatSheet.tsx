@@ -13,12 +13,20 @@ import {
 } from "react-native";
 
 import { createChat, getChatHarnesses, getChatModels } from "@/api/chats";
-import type { ChatHarnessOption, Workspace } from "@/api/typesGenerated";
+import type { ChatHarnessOption, ChatHarnessPermissionMode, Workspace } from "@/api/typesGenerated";
 import { listWorkspaces } from "@/api/workspaces";
 import { useClient, useSession } from "@/auth/session";
-import { effortLabel, modelChoices, offeredHarnessConfig, pickEffort } from "@/chat/settings";
+import {
+	APPROVALS,
+	effortLabel,
+	harnessSignInCommand,
+	modelChoices,
+	offeredHarnessConfig,
+	pickEffort,
+} from "@/chat/settings";
 import { chatsQueryKey } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
+import { useSheetInsets } from "@/layout/useSheetInsets";
 import { colors, space } from "@/theme";
 import { workspacesQueryKey } from "@/workspace/useWorkspaces";
 
@@ -42,8 +50,10 @@ export function NewChatSheet({
 	const { state } = useSession();
 	const queryClient = useQueryClient();
 	const { openChat } = useSplit();
+	const sheetInsets = useSheetInsets();
 	const [workspace, setWorkspace] = useState<Workspace | null>(initialWorkspace);
-	const [harness, setHarness] = useState(BUILT_IN);
+	const [harnessChoice, setHarness] = useState(BUILT_IN);
+	const [approvals, setApprovals] = useState<ChatHarnessPermissionMode>("auto");
 	const [directory, setDirectory] = useState("");
 	const [prompt, setPrompt] = useState("");
 	// The built-in agent's model and reasoning effort.
@@ -63,7 +73,14 @@ export function NewChatSheet({
 		queryKey: ["harnesses", workspace?.id],
 		queryFn: () => getChatHarnesses(client, workspace?.id as string),
 		enabled: visible && !!workspace,
+		// A harness that waits for sign-in in the workspace terminal: look
+		// again, so it becomes available without reopening the sheet.
+		refetchInterval: (query) => (query.state.data?.some((h) => h.needs_sign_in) ? 10_000 : false),
 	});
+	// A harness that is gone, failed, or not signed in falls back to the
+	// built-in agent (as the web UI).
+	const usable = (h: ChatHarnessOption) => !h.error && !h.needs_sign_in;
+	const harness = (harnesses.data ?? []).some((h) => h.slug === harnessChoice && usable(h)) ? harnessChoice : BUILT_IN;
 
 	const user = state.status === "signedIn" ? state.user : null;
 	const orgId = workspace?.organization_id ?? user?.organization_ids[0];
@@ -88,6 +105,7 @@ export function NewChatSheet({
 	const chooseHarness = (slug: string) => {
 		setHarness(slug);
 		setHarnessConfig({});
+		setApprovals("auto");
 		// Models belong to the workspace's organization: choose again.
 		chooseModel(undefined);
 	};
@@ -95,6 +113,7 @@ export function NewChatSheet({
 	const reset = () => {
 		setWorkspace(initialWorkspace);
 		setHarness(BUILT_IN);
+		setApprovals("auto");
 		setDirectory("");
 		setPrompt("");
 		setModelId(undefined);
@@ -120,6 +139,8 @@ export function NewChatSheet({
 								// Only the values the user picked that the harness
 								// still offers; the rest keep the harness defaults.
 								config: offeredHarnessConfig(harnessOptions, harnessConfig),
+								// Empty means automatic.
+								permission_mode: approvals === "ask" ? "ask" : undefined,
 							}
 						: undefined,
 				// The built-in agent's settings; a harness uses its own.
@@ -144,12 +165,19 @@ export function NewChatSheet({
 		}
 	};
 
-	const harnessDetail = (h: ChatHarnessOption) =>
-		h.needs_sign_in ? "Sign in from the workspace terminal first." : h.error ? h.error : h.agent_name;
+	const harnessDetail = (h: ChatHarnessOption) => {
+		if (h.needs_sign_in) {
+			const command = harnessSignInCommand(h.slug);
+			return command
+				? `Not signed in. In the workspace terminal, run: ${command}`
+				: "Not signed in. Sign in from the workspace terminal.";
+		}
+		return h.error || h.agent_name;
+	};
 
 	return (
 		<Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
-			<KeyboardAvoidingView behavior="padding" style={styles.root}>
+			<KeyboardAvoidingView behavior="padding" style={[styles.root, sheetInsets]}>
 				<View style={styles.header}>
 					<Pressable onPress={onClose} hitSlop={8} accessibilityRole="button">
 						<Text style={styles.link}>Cancel</Text>
@@ -212,7 +240,7 @@ export function NewChatSheet({
 									label={h.display_name || h.slug}
 									detail={harnessDetail(h)}
 									selected={harness === h.slug}
-									disabled={!!h.error}
+									disabled={!usable(h)}
 									onPress={() => chooseHarness(h.slug)}
 								/>
 							))}
@@ -229,6 +257,21 @@ export function NewChatSheet({
 								/>
 							) : null}
 						</>
+					) : null}
+
+					{harness ? (
+						<View style={styles.group}>
+							<Text style={styles.section}>Approvals</Text>
+							{APPROVALS.map((a) => (
+								<Choice
+									key={a.id}
+									label={a.name}
+									detail={a.detail}
+									selected={approvals === a.id}
+									onPress={() => setApprovals(a.id)}
+								/>
+							))}
+						</View>
 					) : null}
 
 					{harness

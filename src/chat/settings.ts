@@ -114,3 +114,21 @@ export const lastModelLabel = (
 	const label = model.display_name || model.model;
 	return choices.some((c) => c.id === id) ? label : `${label} (unavailable)`;
 };
+
+/** The terminal command that signs a harness in, as the web UI uses. */
+const SIGN_IN_COMMANDS: Record<string, string> = {
+	antigravity: "agy acp --login",
+	claude: "claude auth login --claudeai",
+	codex: "codex login --device-auth",
+	copilot: "copilot login --device-code",
+	cursor: "agent login",
+	grok: "grok login --device-auth",
+};
+
+export const harnessSignInCommand = (slug: string): string | undefined => SIGN_IN_COMMANDS[slug];
+
+/** Approvals: how a harness chat answers the harness's permission requests. */
+export const APPROVALS = [
+	{ id: "auto", name: "Automatic", detail: "The harness runs its tools without asking." },
+	{ id: "ask", name: "Ask me", detail: "You approve each tool run in the chat." },
+] as const;

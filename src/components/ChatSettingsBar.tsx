@@ -11,7 +11,7 @@ import {
 } from "react-native";
 
 import type { ChatSettings } from "@/chat/useChatSettings";
-import { effortLabel, harnessValueLabel } from "@/chat/settings";
+import { APPROVALS, effortLabel, harnessValueLabel } from "@/chat/settings";
 import type { LayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
@@ -93,23 +93,33 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 
 	if (settings.kind === "harness") {
 		if (settings.loading) return wrap(<ActivityIndicator size="small" />);
-		if (settings.options.length === 0) return settings.error ? wrap(null) : null;
 		return wrap(
-			settings.options.map((option) => {
-				const value = settings.value(option);
-				return (
-					<OptionPill
-						key={option.id}
-						label={option.name}
-						value={harnessValueLabel(option, value)}
-						choices={option.values.map((v) => ({ id: v.id, name: v.name || v.id }))}
-						selected={value}
-						busy={settings.pending === option.id}
-						disabled={settings.busy}
-						onSelect={(id) => settings.set(option.id, id)}
-					/>
-				);
-			}),
+			<>
+				{settings.options.map((option) => {
+					const value = settings.value(option);
+					return (
+						<OptionPill
+							key={option.id}
+							label={option.name}
+							value={harnessValueLabel(option, value)}
+							choices={option.values.map((v) => ({ id: v.id, name: v.name || v.id }))}
+							selected={value}
+							busy={settings.pending === option.id}
+							disabled={settings.busy || !settings.canChange}
+							onSelect={(id) => settings.set(option.id, id)}
+						/>
+					);
+				})}
+				<OptionPill
+					label="Approvals"
+					value={APPROVALS.find((a) => a.id === settings.approvals)?.name ?? settings.approvals}
+					choices={APPROVALS.map((a) => ({ id: a.id, name: a.name }))}
+					selected={settings.approvals}
+					busy={settings.pending === "approvals"}
+					disabled={settings.busy || !settings.canChange}
+					onSelect={(id) => settings.setApprovals(id === "ask" ? "ask" : "auto")}
+				/>
+			</>,
 		);
 	}
 

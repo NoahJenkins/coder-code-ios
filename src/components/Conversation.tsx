@@ -10,7 +10,9 @@ import {
 } from "react-native";
 
 import { deleteQueuedMessage } from "@/api/chats";
-import { useClient } from "@/auth/session";
+import { useClient, useSession } from "@/auth/session";
+import { ChatAnswerContext } from "@/chat/answerContext";
+import { compactTokens, contextUsage, waitsForAnswer } from "@/chat/harnessTools";
 import { buildRows, type Row } from "@/chat/rows";
 import { isBusy } from "@/chat/timeline";
 import { useChatSettings } from "@/chat/useChatSettings";
@@ -21,6 +23,7 @@ import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
 import { BlockView } from "./Blocks";
+import { ChatErrorCallout } from "./ChatErrorCallout";
 import { ChatSettingsBar } from "./ChatSettingsBar";
 import { Composer } from "./Composer";
 import { StatusBadge } from "./StatusBadge";
@@ -90,11 +93,26 @@ export function Conversation({ chatId }: { chatId: string }) {
 		[timeline.messages, timeline.live, timeline.queued],
 	);
 	const busy = isBusy(status);
+	const { state } = useSession();
+	const userId = state.status === "signedIn" ? state.user?.id : undefined;
+	// Only the owner answers requests and changes settings (the server checks
+	// too). A session restored offline has no user yet: let the server decide.
+	const isOwner = !!chat && !chat.archived && (!userId || userId === chat.owner_id);
+	const answer = useMemo(() => ({ chatId, canAnswer: isOwner }), [chatId, isOwner]);
+	// A harness that waits for a permission or secret answer keeps the chat
+	// "running": show that it needs the user.
+	const waiting = useMemo(
+		() => busy && rows.some((r) => r.kind === "assistant" && waitsForAnswer(r.blocks)),
+		[busy, rows],
+	);
+	const usage = contextUsage(chat?.harness);
+	const lastError = timeline.error ?? chat?.last_error;
 	const settings = useChatSettings(chat);
 	const withSettings = (text: string) =>
 		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
 
 	return (
+		<ChatAnswerContext.Provider value={answer}>
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
 			<KeyboardAvoidingView behavior="padding" style={styles.flex} keyboardVerticalOffset={0}>
 				<View style={[styles.header, layout === "regular" && styles.headerRegular]}>
@@ -103,8 +121,19 @@ export function Conversation({ chatId }: { chatId: string }) {
 							{chat?.title || "Chat"}
 						</Text>
 						<View style={styles.headerMeta}>
-							<StatusBadge status={status} />
+							<StatusBadge status={waiting ? "requires_action" : status} />
 							{chat?.harness ? <Text style={styles.meta}>{chat.harness.slug}</Text> : null}
+							{usage ? (
+								<Text
+									style={[
+										styles.meta,
+										usage.percent >= 95 ? styles.metaDanger : usage.percent >= 90 ? styles.metaWarning : null,
+									]}
+									accessibilityLabel={`Context: ${usage.used} of ${usage.limit} tokens used.`}
+								>
+									{usage.percent}% context ({compactTokens(usage.used)}/{compactTokens(usage.limit)})
+								</Text>
+							) : null}
 							{socketStatus !== "open" && loaded ? <Text style={styles.meta}>Reconnecting…</Text> : null}
 						</View>
 					</View>
@@ -141,20 +170,20 @@ export function Conversation({ chatId }: { chatId: string }) {
 						onEndReachedThreshold={0.5}
 						contentContainerStyle={styles.list}
 						keyboardDismissMode="interactive"
-						maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
+						// Keep the place when older rows load, but follow new rows
+						// (a reply, a permission request) while the newest is in view.
+						maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
 						ListEmptyComponent={<Text style={styles.empty}>No messages yet.</Text>}
 					/>
 				)}
 
-				{timeline.error && status === "error" ? (
-					<View style={[styles.callout, layout === "regular" && styles.regularWidth]}>
-						<Text style={styles.calloutTitle}>{timeline.error.message}</Text>
-						{timeline.error.detail ? (
-							<Text style={styles.calloutDetail} numberOfLines={3}>
-								{timeline.error.detail}
-							</Text>
-						) : null}
-					</View>
+				{lastError && status === "error" ? (
+					<ChatErrorCallout
+						chat={chat}
+						error={lastError}
+						canChange={isOwner}
+						style={layout === "regular" ? styles.regularWidth : undefined}
+					/>
 				) : timeline.retry ? (
 					<View style={[styles.callout, layout === "regular" && styles.regularWidth]}>
 						<Text style={styles.calloutDetail}>
@@ -171,9 +200,11 @@ export function Conversation({ chatId }: { chatId: string }) {
 					onSend={withSettings}
 					onStop={interrupt}
 					attached={settings.kind !== "none"}
+					commands={chat?.harness?.commands}
 				/>
 			</KeyboardAvoidingView>
 		</ColumnSafeArea>
+		</ChatAnswerContext.Provider>
 	);
 }
 
@@ -194,6 +225,8 @@ const styles = StyleSheet.create({
 	title: { fontSize: 20, fontWeight: "700", color: colors.label },
 	headerMeta: { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 18 },
 	meta: { fontSize: 13, color: colors.secondaryLabel },
+	metaWarning: { color: colors.warning },
+	metaDanger: { color: colors.danger },
 	headerButton: { minHeight: 44, justifyContent: "center" },
 	link: { color: colors.tint, fontSize: 16 },
 	pressed: { opacity: 0.6 },
