@@ -68,8 +68,12 @@ export function useChatSettings(chat: Chat | undefined): ChatSettings {
 		onSuccess: (updated, { chatId }) => {
 			queryClient.setQueryData<Chat>(["chat", chatId], (prev) => (prev ? { ...prev, harness: updated } : prev));
 		},
-		// Read the chat again: the server's copy is the one that counts.
-		onSettled: (_data, _error, { chatId }) => queryClient.invalidateQueries({ queryKey: ["chat", chatId] }),
+		// Read the chat again: the server's copy is the one that counts. Do
+		// not wait for that read: a slow one must not keep the change pending
+		// (and the other options disabled).
+		onSettled: (_data, _error, { chatId }) => {
+			void queryClient.invalidateQueries({ queryKey: ["chat", chatId] });
+		},
 	});
 	const changing = useIsMutating({ mutationKey: harnessKey }) > 0;
 	const catalog = useQuery({

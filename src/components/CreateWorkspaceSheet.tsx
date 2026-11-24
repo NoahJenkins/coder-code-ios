@@ -240,6 +240,13 @@ function DetailsStep({
 
 	const submit = async () => {
 		if (evaluating) return;
+		// The import-time rules did not load: load them again, and keep the
+		// form (and the user's values) open.
+		if (staticPreview && importRules.isError) {
+			void importRules.refetch();
+			setError("The template's rules did not load. The app is loading them again: tap Create in a moment.");
+			return;
+		}
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
 		// A dynamic template's rules ran on the server. coderd stores what the
