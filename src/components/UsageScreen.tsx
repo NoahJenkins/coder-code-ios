@@ -104,6 +104,7 @@ export function UsageScreen() {
 			// Every running workspace that offers each harness without an error,
 			// in list order: a refresh tries the next one when one cannot read.
 			const sources = new Map<string, { name: string; workspaces: { id: string; name: string }[] }>();
+			const failed = new Map<string, { name: string; errors: string[] }>();
 			const lists = await Promise.allSettled(running.map((w) => getChatHarnesses(client, w.id)));
 			lists.forEach((list, i) => {
 				if (list.status !== "fulfilled") {
@@ -112,12 +113,22 @@ export function UsageScreen() {
 					return;
 				}
 				for (const h of list.value) {
-					if (h.error) continue;
+					if (h.error) {
+						// Kept for the result: for example a harness that is not signed in.
+						const errs = failed.get(h.slug) ?? { name: h.display_name || h.slug, errors: [] };
+						errs.errors.push(`${running[i].name}: ${h.error}`);
+						failed.set(h.slug, errs);
+						continue;
+					}
 					const entry = sources.get(h.slug) ?? { name: h.display_name || h.slug, workspaces: [] };
 					entry.workspaces.push({ id: running[i].id, name: running[i].name });
 					sources.set(h.slug, entry);
 				}
 			});
+			// A harness that no workspace can run says why.
+			for (const [slug, f] of failed) {
+				if (!sources.has(slug)) lines.push(`${f.name}: not updated (${f.errors.join("; ")}).`);
+			}
 			if (sources.size === 0 && lines.length === 0) {
 				return ["No running workspace offers a harness that can start."];
 			}
