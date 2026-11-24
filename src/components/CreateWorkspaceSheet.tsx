@@ -244,7 +244,9 @@ function DetailsStep({
 		// form (and the user's values) open.
 		if (staticPreview && importRules.isError) {
 			void importRules.refetch();
-			setError("The template's rules did not load. The app is loading them again: tap Create in a moment.");
+			setError(
+				`The template's rules did not load: ${(importRules.error as Error).message} The app tries again at each tap on Create.`,
+			);
 			return;
 		}
 		setAttempted(true);
