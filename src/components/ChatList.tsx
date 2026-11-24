@@ -10,12 +10,15 @@ import {
 	View,
 } from "react-native";
 
+import { useAgentAvatars } from "@/agentAvatars";
 import type { Chat } from "@/api/typesGenerated";
+import { useSession } from "@/auth/session";
 import { useChats } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
 
-import { StatusBadge } from "./StatusBadge";
+import { AgentAvatar } from "./AgentAvatar";
+import { StatusBadge, statusLabel } from "./StatusBadge";
 
 export const relativeTime = (iso: string, now = Date.now()): string => {
 	const seconds = Math.max(0, Math.round((now - new Date(iso).getTime()) / 1000));
@@ -37,7 +40,17 @@ const ATTENTION: Partial<Record<Chat["status"], number>> = {
 	interrupting: 2,
 };
 
-function ChatRow({ chat, selected, onPress }: { chat: Chat; selected: boolean; onPress: () => void }) {
+function ChatRow({
+	chat,
+	selected,
+	avatars,
+	onPress,
+}: {
+	chat: Chat;
+	selected: boolean;
+	avatars: boolean;
+	onPress: () => void;
+}) {
 	const subtitle = chat.last_turn_summary || chat.summary || "";
 	return (
 		<Pressable
@@ -51,9 +64,16 @@ function ChatRow({ chat, selected, onPress }: { chat: Chat; selected: boolean; o
 			accessibilityState={{ selected }}
 			accessibilityLabel={chat.title}
 		>
-			<View style={styles.unreadColumn}>
-				{chat.has_unread ? <View style={styles.unreadDot} /> : null}
-			</View>
+			{avatars ? (
+				<View style={styles.avatarColumn}>
+					<AgentAvatar chatId={chat.id} status={chat.status} label={statusLabel(chat.status)} />
+					{chat.has_unread ? <View style={[styles.unreadDot, styles.avatarUnread]} /> : null}
+				</View>
+			) : (
+				<View style={styles.unreadColumn}>
+					{chat.has_unread ? <View style={styles.unreadDot} /> : null}
+				</View>
+			)}
 			<View style={styles.rowBody}>
 				<View style={styles.rowTop}>
 					<Text style={styles.rowTitle} numberOfLines={1}>
@@ -88,6 +108,8 @@ function ChatRow({ chat, selected, onPress }: { chat: Chat; selected: boolean; o
 export function ChatListBody({ search }: { search: string }) {
 	const { data, isLoading, error, refetch, isRefetching } = useChats();
 	const { openChat } = useSplit();
+	const { state } = useSession();
+	const avatars = useAgentAvatars(state.status === "signedIn" ? state.user?.id : undefined).on;
 	const pathname = usePathname();
 	const params = useGlobalSearchParams<{ id?: string }>();
 	const selectedId = pathname.startsWith("/chats/") ? params.id : undefined;
@@ -122,9 +144,14 @@ export function ChatListBody({ search }: { search: string }) {
 			data={chats}
 			keyExtractor={(c) => c.id}
 			renderItem={({ item }) => (
-				<ChatRow chat={item} selected={item.id === selectedId} onPress={() => openChat(item.id)} />
+				<ChatRow
+					chat={item}
+					selected={item.id === selectedId}
+					avatars={avatars}
+					onPress={() => openChat(item.id)}
+				/>
 			)}
-			ItemSeparatorComponent={() => <View style={styles.separator} />}
+			ItemSeparatorComponent={() => <View style={[styles.separator, avatars && styles.avatarSeparator]} />}
 			refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
 			contentInsetAdjustmentBehavior="automatic"
 			keyboardDismissMode="on-drag"
@@ -161,4 +188,7 @@ const styles = StyleSheet.create({
 	...listStyles,
 	unreadColumn: { width: 24, alignItems: "center", paddingTop: 7 },
 	unreadDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.tint },
+	avatarColumn: { width: 64, alignItems: "center", paddingTop: 2 },
+	avatarUnread: { position: "absolute", top: 0, left: 6 },
+	avatarSeparator: { marginLeft: 64 },
 });
