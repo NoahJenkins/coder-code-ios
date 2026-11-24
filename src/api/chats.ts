@@ -4,7 +4,10 @@ import type {
 	ChatHarness,
 	ChatHarnessOption,
 	ChatHarnessRateLimits,
+	ChatHarnessPermissionAnswer,
 	ChatMessagesResponse,
+	ChatSecretAnswerRequest,
+	ChatSecretAnswerResponse,
 	CreateChatMessageRequest,
 	CreateChatMessageResponse,
 	CreateChatRequest,
@@ -100,3 +103,15 @@ export const refreshHarnessRateLimits = (client: CoderClient, req: RefreshChatHa
 	client.request<RefreshChatHarnessRateLimitsResponse>("POST", "/api/v2/chats/harnesses/rate-limits/refresh", {
 		body: req,
 	});
+
+/** Answers a harness permission request that waits (204). 409: it no longer waits. */
+export const answerHarnessPermission = (client: CoderClient, chatId: string, answer: ChatHarnessPermissionAnswer) =>
+	client.request<void>("POST", `/api/v2/chats/${chatId}/harness/permissions`, { body: answer });
+
+/** Answers a secret request: with `value` to send it, without to decline. */
+export const answerChatSecret = (client: CoderClient, chatId: string, req: ChatSecretAnswerRequest) =>
+	client.request<ChatSecretAnswerResponse>("POST", `/api/v2/chats/${chatId}/secrets`, { body: req });
+
+/** Forks a harness chat with its session; returns the new chat. */
+export const forkHarnessChat = (client: CoderClient, chatId: string) =>
+	client.request<Chat>("POST", `/api/v2/chats/${chatId}/harness/fork`);

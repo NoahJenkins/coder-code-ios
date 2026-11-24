@@ -25,6 +25,7 @@ import {
 import { useClient, useSession } from "@/auth/session";
 import { useSplit } from "@/layout/split";
 import { useDebounced } from "@/lib/useDebounced";
+import { useSheetInsets } from "@/layout/useSheetInsets";
 import { colors, space } from "@/theme";
 import {
 	defaultWorkspaceName,
@@ -436,6 +437,7 @@ function DetailsStep({
 export function CreateWorkspaceSheet({ visible, onClose }: { visible: boolean; onClose: () => void }) {
 	const { openWorkspace } = useSplit();
 	const [template, setTemplate] = useState<Template | null>(null);
+	const sheetInsets = useSheetInsets();
 
 	const close = () => {
 		setTemplate(null);
@@ -444,7 +446,7 @@ export function CreateWorkspaceSheet({ visible, onClose }: { visible: boolean; o
 
 	return (
 		<Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={close}>
-			<KeyboardAvoidingView behavior="padding" style={styles.root}>
+			<KeyboardAvoidingView behavior="padding" style={[styles.root, sheetInsets]}>
 				<View style={styles.header}>
 					<Pressable onPress={template ? () => setTemplate(null) : close} hitSlop={8} accessibilityRole="button">
 						<Text style={styles.link}>{template ? "Templates" : "Cancel"}</Text>

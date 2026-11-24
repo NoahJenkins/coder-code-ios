@@ -1,8 +1,11 @@
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+
+import type { ChatHarnessCommand } from "@/api/typesGenerated";
 
 import { getDraft, setDraft } from "@/chat/drafts";
+import { matchCommands } from "@/chat/harnessTools";
 import type { LayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
@@ -14,13 +17,15 @@ interface Props {
 	onStop: () => Promise<unknown>;
 	/** A settings bar sits right above: it draws the separator. */
 	attached?: boolean;
+	/** A harness's slash commands. A message "/<name> ..." runs one in the harness. */
+	commands?: readonly ChatHarnessCommand[];
 }
 
 /**
  * The message box. Mount one per chat (use `key`). While the agent runs, a send steers the turn (the server
  * default) and the Stop button interrupts it.
  */
-export function Composer({ chatId, busy, layout, onSend, onStop, attached = false }: Props) {
+export function Composer({ chatId, busy, layout, onSend, onStop, attached = false, commands }: Props) {
 	const [text, setText] = useState(() => getDraft(chatId));
 	const [sending, setSending] = useState(false);
 	const [stopping, setStopping] = useState(false);
@@ -59,10 +64,35 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 	};
 
 	const canSend = text.trim().length > 0 && !sending;
+	const suggestions = matchCommands(text, commands).slice(0, 6);
 
 	return (
 		<View style={[styles.root, layout === "regular" && styles.rootRegular, attached && styles.attached]}>
 			{error ? <Text style={styles.error}>{error}</Text> : null}
+			{suggestions.length > 0 ? (
+				<ScrollView style={styles.commands} keyboardShouldPersistTaps="always" nestedScrollEnabled>
+					{suggestions.map((c) => (
+						<Pressable
+							key={c.name}
+							onPress={() => update(`/${c.name} `)}
+							style={({ pressed }) => [styles.command, pressed && styles.commandPressed]}
+							accessibilityRole="button"
+							accessibilityLabel={`Command ${c.name}`}
+							accessibilityHint={c.description}
+						>
+							<Text style={styles.commandName}>
+								/{c.name}
+								{c.input_hint ? <Text style={styles.commandHint}> {c.input_hint}</Text> : null}
+							</Text>
+							{c.description ? (
+								<Text style={styles.commandDescription} numberOfLines={1}>
+									{c.description}
+								</Text>
+							) : null}
+						</Pressable>
+					))}
+				</ScrollView>
+			) : null}
 			<View style={styles.row}>
 				<TextInput
 					style={[styles.input, layout === "regular" && styles.inputRegular]}
@@ -147,4 +177,10 @@ const styles = StyleSheet.create({
 	pressed: { opacity: 0.7 },
 	arrow: { color: "white", fontSize: 22, fontWeight: "700", marginTop: -2 },
 	error: { color: colors.danger, fontSize: 13, paddingHorizontal: space.xs },
+	commands: { maxHeight: 240, borderRadius: 12, backgroundColor: colors.secondaryBackground },
+	command: { minHeight: 44, justifyContent: "center", paddingHorizontal: space.md, paddingVertical: space.xs },
+	commandPressed: { backgroundColor: colors.tertiaryFill },
+	commandName: { fontSize: 16, fontWeight: "600", color: colors.label },
+	commandHint: { fontWeight: "400", color: colors.tertiaryLabel },
+	commandDescription: { fontSize: 13, color: colors.secondaryLabel },
 });
