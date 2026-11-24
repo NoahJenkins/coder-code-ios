@@ -31,6 +31,7 @@ function OptionPill({
 	choices,
 	selected,
 	busy,
+	disabled,
 	onSelect,
 }: {
 	label: string;
@@ -38,6 +39,8 @@ function OptionPill({
 	choices: readonly Choice[];
 	selected: string | undefined;
 	busy?: boolean;
+	/** Cannot open now (another setting is changing). */
+	disabled?: boolean;
 	onSelect: (id: string) => void;
 }) {
 	const ref = useRef<ComponentRef<typeof Pressable>>(null);
@@ -56,8 +59,8 @@ function OptionPill({
 		<Pressable
 			ref={ref}
 			onPress={open}
-			disabled={busy || choices.length === 0}
-			style={({ pressed }) => [styles.pill, pressed && styles.pressed]}
+			disabled={busy || disabled || choices.length === 0}
+			style={({ pressed }) => [styles.pill, pressed && styles.pressed, disabled && !busy && styles.disabled]}
 			accessibilityRole="button"
 			accessibilityLabel={`${label}: ${value}`}
 			accessibilityHint="Opens the choices"
@@ -102,7 +105,8 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 						choices={option.values.map((v) => ({ id: v.id, name: v.name || v.id }))}
 						selected={value}
 						busy={settings.pending === option.id}
-						onSelect={(id) => void settings.set(option.id, id)}
+						disabled={settings.busy}
+						onSelect={(id) => settings.set(option.id, id)}
 					/>
 				);
 			}),
@@ -156,6 +160,7 @@ const styles = StyleSheet.create({
 	},
 	pillOn: { backgroundColor: colors.tint },
 	pressed: { opacity: 0.6 },
+	disabled: { opacity: 0.5 },
 	pillLabel: { fontSize: 13, color: colors.secondaryLabel },
 	pillValue: { fontSize: 14, fontWeight: "600", color: colors.label, maxWidth: 220 },
 	pillValueOn: { color: "white" },

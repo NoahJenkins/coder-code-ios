@@ -5,6 +5,7 @@ import {
 	effortLabel,
 	harnessValue,
 	harnessValueLabel,
+	lastModelLabel,
 	modelChoices,
 	NIL_UUID,
 	offeredHarnessConfig,
@@ -46,6 +47,16 @@ describe("model choices", () => {
 		expect(pickModel(choices, catalog, "m3")?.id).toBe("m2");
 		expect(pickModel(choices, catalog, NIL_UUID)?.id).toBe("m2");
 		expect(pickModel(choices, undefined)?.id).toBe("m1");
+	});
+
+	it("names the model the chat last ran with, as stored", () => {
+		const choices = modelChoices(catalog);
+		expect(lastModelLabel(catalog, choices, "m1")).toBe("GPT X");
+		// Disabled since: the stored model, marked, not a fallback.
+		expect(lastModelLabel(catalog, choices, "m3")).toBe("disabled (unavailable)");
+		expect(lastModelLabel(catalog, choices, "gone")).toBe("Unavailable model");
+		expect(lastModelLabel(catalog, choices, NIL_UUID)).toBeUndefined();
+		expect(lastModelLabel(undefined, [], "m1")).toBeUndefined();
 	});
 
 	it("picks an effort like the web UI", () => {

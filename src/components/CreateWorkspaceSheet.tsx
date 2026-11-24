@@ -38,6 +38,8 @@ import {
 	validateParameters,
 	validateWorkspaceName,
 	hasValue,
+	importBoundsError,
+	isStaticPreview,
 	providerCheck,
 } from "@/workspace/model";
 import { storeWorkspace, workspacesQueryKey } from "@/workspace/useWorkspaces";
@@ -152,6 +154,16 @@ function DetailsStep({
 		placeholderData: keepPreviousData,
 	});
 
+	// A static preview (a version imported before dynamic previews) drops a
+	// min or max that the provider still applies: load the version's
+	// import-time rules to check them, as update does.
+	const staticPreview = dynamic && isStaticPreview(evaluated.data?.diagnostics);
+	const importRules = useQuery({
+		queryKey: ["rich-parameters", versionId],
+		queryFn: () => getRichParameters(client, versionId),
+		enabled: staticPreview,
+	});
+
 	if (dynamic && !ownerId && me.isError) {
 		return (
 			<View style={styles.retryBox}>
@@ -182,10 +194,14 @@ function DetailsStep({
 		(inputs !== JSON.stringify(chosen) ||
 			evaluated.isFetching ||
 			evaluated.isPlaceholderData ||
-			!evaluated.isSuccess);
+			!evaluated.isSuccess ||
+			(staticPreview && !importRules.isSuccess && !importRules.isError));
 	const evaluationErrors = dynamic
 		? [
 				...(evaluated.error ? [(evaluated.error as Error).message] : []),
+				...(staticPreview && importRules.error
+					? [`The template's rules did not load: ${(importRules.error as Error).message}`]
+					: []),
 				...(evaluated.data?.diagnostics ?? [])
 					.filter((d) => d.severity === "error")
 					.map((d) => d.detail || d.summary),
@@ -224,6 +240,15 @@ function DetailsStep({
 
 	const submit = async () => {
 		if (evaluating) return;
+		// The import-time rules did not load: load them again, and keep the
+		// form (and the user's values) open.
+		if (staticPreview && importRules.isError) {
+			void importRules.refetch();
+			setError(
+				`The template's rules did not load: ${(importRules.error as Error).message} The app tries again at each tap on Create.`,
+			);
+			return;
+		}
 		setAttempted(true);
 		const nameErr = validateWorkspaceName(name);
 		// A dynamic template's rules ran on the server. coderd stores what the
@@ -243,7 +268,12 @@ function DetailsStep({
 					...Object.fromEntries(
 						parameters.flatMap((p) => {
 							if (!hasValue(chosen, p.name)) return [];
-							const error = providerCheck(p, chosen[p.name], undefined);
+							const preview = (evaluated.data?.parameters ?? []).find((e) => e.name === p.name);
+							const error =
+								providerCheck(p, chosen[p.name], undefined) ??
+								(staticPreview && preview
+									? importBoundsError(preview, importRules.data ?? [], chosen[p.name], undefined)
+									: null);
 							return error ? [[p.name, error]] : [];
 						}),
 					),

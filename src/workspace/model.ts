@@ -335,6 +335,31 @@ const monotonicError = (p: PreviewParameter, value: string, previous: string): s
 /** The start of coderd's warning for a static preview (dynamicparameters/static.go). */
 const STATIC_PREVIEW_WARNING = "This template version is missing required metadata to support dynamic parameters";
 
+/** True when coderd answered with a static preview (a version imported before dynamic previews). */
+export const isStaticPreview = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): boolean =>
+	(diagnostics ?? []).some((d) => d.severity === "warning" && d.summary.startsWith(STATIC_PREVIEW_WARNING));
+
+/**
+ * The provider's error for an import-time min or max that a static preview
+ * dropped (coderd drops a validation block that has only min or max). Use
+ * it only for a static preview: a live preview's rules are complete.
+ */
+export const importBoundsError = (
+	p: PreviewParameter,
+	importRules: readonly TemplateVersionParameter[],
+	value: string,
+	previous: string | undefined,
+): string | null => {
+	if ((p.validations ?? []).length > 0) return null;
+	const rule = importRules.find((r) => r.name === p.name);
+	if (!rule || (rule.validation_min === undefined && rule.validation_max === undefined)) return null;
+	return providerCheck(
+		{ ...rule, options: [], validation_regex: undefined, validation_monotonic: undefined, has_validation: true },
+		value,
+		previous,
+	);
+};
+
 /** A module that did not load hides its parameters: the render is incomplete. */
 const incompleteRender = (diagnostics: readonly FriendlyDiagnostic[] | null | undefined): boolean =>
 	(diagnostics ?? []).some((d) => d.extra?.code === "module_not_loaded");
@@ -392,9 +417,7 @@ export const simulateBuild = async (
 	// says so in a warning. Only then can a validation block be missing from
 	// the preview; a live preview's rules are complete (and can depend on
 	// other values), so import-time rules must not override them.
-	const staticPreview = (final.diagnostics ?? []).some(
-		(d) => d.severity === "warning" && d.summary.startsWith(STATIC_PREVIEW_WARNING),
-	);
+	const staticPreview = isStaticPreview(final.diagnostics);
 	const errors = new Map<string, string>();
 	const stored = new Map(inputs);
 	for (const p of parameters) {
@@ -417,25 +440,11 @@ export const simulateBuild = async (
 			// provider checks those bytes when it provisions.
 			const kept = stored.get(p.name);
 			const form = previewToParameter(p);
-			const rule =
-				staticPreview && (p.validations ?? []).length === 0 ? importRules.find((r) => r.name === p.name) : undefined;
 			const provider =
 				kept === undefined
 					? null
 					: (providerCheck(form, kept, before) ??
-						(rule && (rule.validation_min !== undefined || rule.validation_max !== undefined)
-							? providerCheck(
-									{
-										...rule,
-										options: [],
-										validation_regex: undefined,
-										validation_monotonic: undefined,
-										has_validation: true,
-									},
-									kept,
-									before,
-								)
-							: null));
+						(staticPreview ? importBoundsError(p, importRules, kept, before) : null));
 			if (provider) errors.set(p.name, provider);
 			else if (
 				kept !== undefined &&

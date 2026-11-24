@@ -621,6 +621,28 @@ export const useWorkspaceActions = () => {
 			if (isTransitioning(latest.latest_build.status)) {
 				throw new Error("A build is running on this workspace. Update again when it finishes.");
 			}
+			// The same build can have finished (for example from starting to
+			// running) since the checks above. A running workspace stops first,
+			// which changes the values the start builds on: check again on this
+			// snapshot, then make sure nothing moved during that check.
+			if (latest.latest_build.status !== now.latest_build.status) {
+				if (values) {
+					await checkDraft(latest, await startBaseline(latest, previous), toValueMap(values), "");
+				} else {
+					const { needsForm, blockedError } = await check(latest, previous, false);
+					if (blockedError) throw blockedError;
+					if (needsForm) return;
+				}
+				const again = await getWorkspace(client, ws.id);
+				if (versionMoved(again)) throw newerVersion();
+				if (
+					again.latest_build.id !== latest.latest_build.id ||
+					again.latest_build.status !== latest.latest_build.status ||
+					isDynamic(again) !== isDynamic(latest)
+				) {
+					throw new Error("Another build ran on this workspace just now. Check it, then update again.");
+				}
+			}
 			const wasRunning = latest.latest_build.status === "running";
 			// The build the start follows: this update's stop, or the build
 			// that was already there.

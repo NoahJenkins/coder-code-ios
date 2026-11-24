@@ -69,8 +69,9 @@ function Settings({ chat }: { chat: Chat }) {
 	if (settings.kind === "builtIn") {
 		return (
 			<>
-				<Field label="Model" value={settings.model?.label} />
-				<Field label="Effort" value={settings.effort ? effortLabel(settings.effort) : undefined} />
+				{/* What the chat last ran with, as stored: the next message's choice is in the settings bar. */}
+				<Field label="Model" value={settings.lastModel} />
+				<Field label="Effort" value={settings.lastEffort ? effortLabel(settings.lastEffort) : undefined} />
 			</>
 		);
 	}
