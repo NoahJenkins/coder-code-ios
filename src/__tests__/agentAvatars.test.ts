@@ -1,7 +1,8 @@
 /// <reference types="jest" />
-jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(async () => null), setItemAsync: jest.fn(async () => undefined) }));
-
 import { avatarAppearance } from "../agentAvatars";
+
+// Hoisted above the import by Jest.
+jest.mock("expo-secure-store", () => ({ getItemAsync: jest.fn(async () => null), setItemAsync: jest.fn(async () => undefined) }));
 
 describe("agent avatar appearance", () => {
 	it("matches the web UI's pinned example", () => {
