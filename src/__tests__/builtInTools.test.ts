@@ -34,7 +34,7 @@ describe("ask_user_question", () => {
 				{ kind: "option", label: "Postgres" },
 				{ kind: "option", label: "Yes" },
 			]),
-		).toBe("1. DB: Postgres\n2. Cache?: Yes");
+		).toBe("1. DB: Postgres\n2. Question 2: Yes");
 	});
 
 	it("finds the newest question and the answers already sent", () => {

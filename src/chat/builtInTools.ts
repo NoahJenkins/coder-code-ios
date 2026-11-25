@@ -66,28 +66,28 @@ const answerText = (a: AskAnswer) => (a.kind === "option" ? a.label : `Other: ${
 export const askAnswerMessage = (questions: readonly AskQuestion[], answers: readonly AskAnswer[]): string =>
 	questions.length === 1
 		? answerText(answers[0])
-		: questions.map((q, i) => `${i + 1}. ${q.header || q.question}: ${answerText(answers[i])}`).join("\n");
+		: questions.map((q, i) => `${i + 1}. ${q.header || `Question ${i + 1}`}: ${answerText(answers[i])}`).join("\n");
 
 /**
  * Which question cards can still be answered, and the answers already sent.
- * The answer to a question is the first user message after it; only the
- * newest question can be answered.
+ * The answer goes to the newest question before the next user message (an
+ * older question that a newer one replaced gets none), as on the web.
  */
 export const askState = (rows: readonly Row[]): { latestAskId?: string; answers: Map<string, string> } => {
 	const answers = new Map<string, string>();
 	let latestAskId: string | undefined;
-	let waiting: string[] = [];
+	let waiting: string | undefined;
 	for (const row of rows) {
 		if (row.kind === "assistant") {
 			for (const b of row.blocks) {
 				if (b.kind === "tool" && b.name === ASK_TOOL) {
-					waiting.push(b.id);
+					waiting = b.id;
 					latestAskId = b.id;
 				}
 			}
-		} else if (row.kind === "user" && waiting.length > 0) {
-			for (const id of waiting) answers.set(id, row.text);
-			waiting = [];
+		} else if (row.kind === "user" && waiting) {
+			answers.set(waiting, row.text);
+			waiting = undefined;
 		}
 	}
 	return { latestAskId, answers };
