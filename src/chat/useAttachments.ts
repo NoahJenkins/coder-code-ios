@@ -33,15 +33,25 @@ export const useAttachments = (organizationId: string | undefined) => {
 	const patch = (key: string, change: Partial<PendingAttachment>) =>
 		setItems((prev) => prev.map((i) => (i.key === key ? { ...i, ...change } : i)));
 
+	/**
+	 * Uploads a file. `key` is a chip that already exists (a photo that was
+	 * converting); without it, a new chip is added.
+	 */
 	const add = useCallback(
-		async (file: { uri: string; name: string; mimeType: string; size?: number; image: boolean }) => {
-			const key = `a${++counter.current}`;
+		async (file: { uri: string; name: string; mimeType: string; size?: number; image: boolean }, existing?: string) => {
+			const key = existing ?? `a${++counter.current}`;
 			const name = sanitizeFileName(file.name);
 			const problem = attachmentError(file);
-			setItems((prev) => [
-				...prev,
-				{ key, uri: file.uri, name, mimeType: file.mimeType, image: file.image, state: problem ? "error" : "uploading", error: problem ?? undefined },
-			]);
+			const item: PendingAttachment = {
+				key,
+				uri: file.uri,
+				name,
+				mimeType: file.mimeType,
+				image: file.image,
+				state: problem ? "error" : "uploading",
+				error: problem ?? undefined,
+			};
+			setItems((prev) => (existing ? prev.map((i) => (i.key === key ? item : i)) : [...prev, item]));
 			if (problem || !organizationId) {
 				if (!organizationId) patch(key, { state: "error", error: "This chat has no organization." });
 				return;
@@ -61,16 +71,33 @@ export const useAttachments = (organizationId: string | undefined) => {
 		async (assets: ImagePickerTypes.ImagePickerAsset[]) => {
 			// Loaded on use, so a build without these native modules still starts.
 			const { manipulateAsync, SaveFormat } = await import("expo-image-manipulator");
-			for (const a of assets) {
+			// Every photo shows (and holds Send) while it converts, not only after.
+			const keys = assets.map((a) => {
+				const key = `a${++counter.current}`;
+				const base = (a.fileName ?? "photo").replace(/\.[^.]+$/, "");
+				return { key, a, name: `${base}.jpg` };
+			});
+			setItems((prev) => [
+				...prev,
+				...keys.map(({ key, a, name }) => ({
+					key,
+					uri: a.uri,
+					name,
+					mimeType: "image/jpeg",
+					image: true,
+					state: "uploading" as const,
+				})),
+			]);
+			for (const { key, a, name } of keys) {
 				try {
-					const resize = Math.max(a.width, a.height) > MAX_IMAGE_SIDE
-						? [{ resize: a.width >= a.height ? { width: MAX_IMAGE_SIDE } : { height: MAX_IMAGE_SIDE } }]
-						: [];
+					const resize =
+						Math.max(a.width, a.height) > MAX_IMAGE_SIDE
+							? [{ resize: a.width >= a.height ? { width: MAX_IMAGE_SIDE } : { height: MAX_IMAGE_SIDE } }]
+							: [];
 					const out = await manipulateAsync(a.uri, resize, { compress: 0.8, format: SaveFormat.JPEG });
-					const base = (a.fileName ?? "photo").replace(/\.[^.]+$/, "");
-					void add({ uri: out.uri, name: `${base}.jpg`, mimeType: "image/jpeg", image: true });
+					void add({ uri: out.uri, name, mimeType: "image/jpeg", image: true }, key);
 				} catch {
-					Alert.alert("The photo could not be read");
+					patch(key, { state: "error", error: "The photo could not be read." });
 				}
 			}
 		},
@@ -116,9 +143,15 @@ export const useAttachments = (organizationId: string | undefined) => {
 	}, [add, addPhotos]);
 
 	const remove = useCallback((key: string) => setItems((prev) => prev.filter((i) => i.key !== key)), []);
-	const clear = useCallback(() => setItems([]), []);
+	/** Removes the chips that were sent (not files added after Send started). */
+	const clear = useCallback(
+		(keys: readonly string[]) => setItems((prev) => prev.filter((i) => !keys.includes(i.key))),
+		[],
+	);
 
 	const uploading = items.some((i) => i.state === "uploading");
-	const fileIds = items.flatMap((i) => (i.state === "done" && i.fileId ? [i.fileId] : []));
-	return { items, pick, remove, clear, uploading, fileIds, hasErrors: items.some((i) => i.state === "error") };
+	const done = items.filter((i) => i.state === "done" && i.fileId);
+	const fileIds = done.map((i) => i.fileId!);
+	const doneKeys = done.map((i) => i.key);
+	return { items, pick, remove, clear, uploading, fileIds, doneKeys, hasErrors: items.some((i) => i.state === "error") };
 };

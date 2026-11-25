@@ -72,7 +72,9 @@ export function Composer({
 
 	const send = async (busyBehavior?: "steer" | "queue") => {
 		const value = text.trim();
-		if ((!value && files.fileIds.length === 0) || sending || files.uploading) return;
+		// A failed file blocks Send: the text may refer to it. Remove it first.
+		if ((!value && files.fileIds.length === 0) || sending || files.uploading || files.hasErrors) return;
+		const sentKeys = files.doneKeys;
 		setSending(true);
 		setError(null);
 		try {
@@ -81,7 +83,7 @@ export function Composer({
 				...(busyBehavior ? { busyBehavior } : {}),
 			});
 			update("");
-			files.clear();
+			files.clear(sentKeys);
 			void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "The message was not sent.");
@@ -101,7 +103,8 @@ export function Composer({
 		}
 	};
 
-	const canSend = (text.trim().length > 0 || files.fileIds.length > 0) && !sending && !files.uploading;
+	const canSend =
+		(text.trim().length > 0 || files.fileIds.length > 0) && !sending && !files.uploading && !files.hasErrors;
 	const suggestions = matchCommands(text, commands).slice(0, 6);
 
 	return (

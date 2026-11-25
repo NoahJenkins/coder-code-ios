@@ -55,7 +55,8 @@ export const typeFromName = (name: string): string => {
 
 /** Why a file cannot be attached, or null. */
 export const attachmentError = (file: { mimeType: string; size?: number }): string | null => {
-	if (!ALLOWED_TYPES.has(file.mimeType)) {
+	// An unknown type goes to the server, which checks the bytes, as on the web.
+	if (!ALLOWED_TYPES.has(file.mimeType) && file.mimeType !== "application/octet-stream") {
 		return "This file type is not supported. Attach an image, PDF, text, Markdown, CSV, or JSON file.";
 	}
 	if (file.size !== undefined && file.size > MAX_FILE_BYTES) return "The file is larger than 10 MiB.";
