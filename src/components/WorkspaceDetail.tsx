@@ -31,6 +31,7 @@ import {
 } from "@/workspace/model";
 import { useBuildLogs, useWorkspace, useWorkspaceActions } from "@/workspace/useWorkspaces";
 
+import { BackButton } from "./BackButton";
 import { relativeTime } from "./ChatList";
 import { NewChatSheet } from "./NewChatSheet";
 import { ParameterSheet } from "./ParameterSheet";
@@ -227,6 +228,7 @@ export function WorkspaceDetail({ workspaceId }: { workspaceId: string }) {
 				contentInsetAdjustmentBehavior="automatic"
 			>
 				<View style={styles.header}>
+					<BackButton />
 					<Text style={styles.title} accessibilityRole="header" numberOfLines={2}>
 						{workspace.name}
 					</Text>

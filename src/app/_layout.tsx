@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { usePathname } from "expo-router";
+import { Stack, usePathname } from "expo-router";
 import { SplitView } from "expo-router/unstable-split-view";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { useEffect, useState } from "react";
+import { Modal } from "react-native";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { restoreAppearance } from "@/appearance";
@@ -11,6 +12,7 @@ import { SessionProvider, useSession } from "@/auth/session";
 import { Inspector } from "@/components/Inspector";
 import { Sidebar } from "@/components/Sidebar";
 import { SignInScreen } from "@/components/SignInScreen";
+import { IN_EXPO_GO } from "@/expoGo";
 import { SplitProvider, useSplit } from "@/layout/split";
 import { usePushNotifications } from "@/push/usePushNotifications";
 
@@ -25,7 +27,7 @@ void restoreAppearance();
  * collapses to one column (with a back button) on the outer display. It also
  * keeps content off the fold when the device is partly open.
  */
-function SignedInLayout() {
+function SplitLayout() {
 	const { ref, setCollapsed, inspectorOpen, setInspectorOpen } = useSplit();
 	// The inspector shows chat details only. The workspace screen has its
 	// details in the main column.
@@ -63,6 +65,34 @@ function SignedInLayout() {
 		</SplitView>
 	);
 }
+
+/**
+ * The layout in Expo Go, which has no system split view: a stack (the list,
+ * then a chat, workspace, or Usage), with the inspector as a sheet.
+ */
+function StackLayout() {
+	const { inspectorOpen, setInspectorOpen } = useSplit();
+	const onChat = usePathname().startsWith("/chats/");
+	usePushNotifications();
+	return (
+		<>
+			<Stack screenOptions={{ headerShown: false }} />
+			<Modal
+				visible={inspectorOpen && onChat}
+				animationType="slide"
+				presentationStyle="pageSheet"
+				onRequestClose={() => setInspectorOpen(false)}
+			>
+				{/* The sheet's own insets, not the window's. */}
+				<SafeAreaProvider>
+					<Inspector />
+				</SafeAreaProvider>
+			</Modal>
+		</>
+	);
+}
+
+const SignedInLayout = IN_EXPO_GO ? StackLayout : SplitLayout;
 
 /**
  * Everything that belongs to one signed-in session: its query cache and the

@@ -7,6 +7,7 @@ import { forkHarnessChat, getChat } from "@/api/chats";
 import { chatsQueryKey } from "@/chat/useChats";
 import type { Chat, ChatDiffStatus } from "@/api/typesGenerated";
 import { useClient, useSession } from "@/auth/session";
+import { IN_EXPO_GO } from "@/expoGo";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { useSplit } from "@/layout/split";
 import { useLayoutClass } from "@/layout/useLayoutClass";
@@ -166,8 +167,8 @@ export function Inspector() {
 	});
 	return (
 		<ColumnSafeArea edges={["top", "right", "bottom"]} style={styles.root}>
-			{layout === "compact" ? (
-				// On the outer display iOS shows the inspector as a sheet.
+			{layout === "compact" || IN_EXPO_GO ? (
+				// On the outer display (and in Expo Go) the inspector is a sheet.
 				<View style={styles.sheetHeader}>
 					<Text style={styles.sheetTitle} accessibilityRole="header">
 						Details
