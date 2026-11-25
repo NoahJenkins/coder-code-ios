@@ -125,9 +125,24 @@ export const limitRow = (limit: ChatHarnessRateLimit, now: Date): LimitRow => {
 	};
 };
 
-/** "$12.34", or 4 decimals under a cent ("$0.0042"), as the web's formatCostMicros. */
+const usd = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	minimumFractionDigits: 2,
+	maximumFractionDigits: 2,
+});
+const usdSubCent = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	minimumFractionDigits: 4,
+	maximumFractionDigits: 4,
+});
+
+/** "$1,234.00", or 4 decimals under a cent ("$0.0042"), as the web's formatCostMicros (site/src/utils/currency.ts). */
 export const formatCostMicros = (micros: number): string => {
-	const dollars = micros / 1_000_000;
-	if (dollars !== 0 && Math.abs(dollars) < 0.01) return `$${dollars.toFixed(4)}`;
-	return `$${dollars.toFixed(2)}`;
+	if (!Number.isFinite(micros)) return "$0.00";
+	const dollars = Math.abs(micros) / 1_000_000;
+	const rounded4 = Number(dollars.toFixed(4));
+	if (rounded4 > 0 && rounded4 < 0.01) return micros < 0 ? `-$${dollars.toFixed(4)}` : usdSubCent.format(dollars);
+	return usd.format(micros / 1_000_000);
 };

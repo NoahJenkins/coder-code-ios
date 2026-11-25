@@ -142,7 +142,16 @@ function Cost({ chat }: { chat: Chat }) {
 }
 
 function Details({ chat }: { chat: Chat }) {
-	const { openChat, openWorkspace } = useSplit();
+	const split = useSplit();
+	// In Expo Go the inspector is a sheet over the chat: close it before a link.
+	const openChat = (id: string) => {
+		split.setInspectorOpen(false);
+		split.openChat(id);
+	};
+	const openWorkspace = (id: string) => {
+		split.setInspectorOpen(false);
+		split.openWorkspace(id);
+	};
 	const { state } = useSession();
 	const baseURL = state.status === "signedIn" ? state.baseURL : "";
 	const userId = state.status === "signedIn" ? state.user?.id : undefined;

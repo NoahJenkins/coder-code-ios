@@ -86,7 +86,8 @@ function AISpend() {
 		retry: false,
 	});
 	const budget = spend.data?.effective_budget;
-	if (!spend.data || !budget) return null;
+	// The web hides the section on an error too (for example AI Gateway off).
+	if (!spend.data || !budget || spend.isError) return null;
 	const used = spend.data.current_spend_micros;
 	const limit = budget.spend_limit_micros;
 	const exceeded = used >= limit;
