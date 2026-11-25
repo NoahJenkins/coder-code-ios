@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as WebBrowser from "expo-web-browser";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { ExternalAuthDevice, ExternalAuthLinkProvider } from "@/api/typesGenerated";
@@ -37,16 +37,31 @@ function DeviceSheet({ provider, onClose }: { provider: ExternalAuthLinkProvider
 	const queryClient = useQueryClient();
 	const [device, setDevice] = useState<ExternalAuthDevice | null>(null);
 	const [status, setStatus] = useState<string | null>(null);
-	const run = useMutation({
-		mutationFn: async (p: ExternalAuthLinkProvider) => {
+	const [error, setError] = useState<unknown>(null);
+	const [running, setRunning] = useState(false);
+	// The current flow. Closing the sheet starts a new number, so an older
+	// flow stops polling and changes nothing on the screen.
+	const flow = useRef(0);
+
+	const start = async (p: ExternalAuthLinkProvider) => {
+		const id = ++flow.current;
+		const live = () => flow.current === id;
+		setRunning(true);
+		setError(null);
+		try {
 			const d = await getExternalAuthDevice(client, p.id);
+			if (!live()) return;
 			setDevice(d);
 			let interval = (d.interval || 5) * 1000;
 			const deadline = Date.now() + (d.expires_in || 900) * 1000;
-			while (Date.now() < deadline) {
+			while (live() && Date.now() < deadline) {
 				await sleep(interval);
+				if (!live()) return;
 				try {
 					await exchangeExternalAuthDevice(client, p.id, d.device_code);
+					if (!live()) return;
+					setStatus("Connected.");
+					void queryClient.invalidateQueries({ queryKey: listKey });
 					return;
 				} catch (err) {
 					const detail = err instanceof ApiError ? `${err.message} ${err.detail ?? ""}` : "";
@@ -54,17 +69,19 @@ function DeviceSheet({ provider, onClose }: { provider: ExternalAuthLinkProvider
 					else if (!detail.includes("authorization_pending")) throw err;
 				}
 			}
-			throw new Error("The code expired. Try again.");
-		},
-		onSuccess: () => {
-			setStatus("Connected.");
-			void queryClient.invalidateQueries({ queryKey: listKey });
-		},
-	});
+			if (live()) throw new Error("The code expired. Try again.");
+		} catch (err) {
+			if (live()) setError(err);
+		} finally {
+			if (live()) setRunning(false);
+		}
+	};
 	const close = () => {
+		flow.current++;
 		setDevice(null);
 		setStatus(null);
-		run.reset();
+		setError(null);
+		setRunning(false);
 		onClose();
 	};
 	return (
@@ -72,14 +89,14 @@ function DeviceSheet({ provider, onClose }: { provider: ExternalAuthLinkProvider
 			visible={!!provider}
 			title={provider ? `Connect ${provider.display_name || provider.id}` : "Connect"}
 			onCancel={close}
-			error={run.error ? errorText(run.error, "The connection failed.") : null}
+			error={error ? errorText(error, "The connection failed.") : null}
 		>
-			{!device && !run.isPending && provider ? (
-				<Pressable onPress={() => run.mutate(provider)} style={settingsStyles.button} accessibilityRole="button">
+			{!device && !running && !status && provider ? (
+				<Pressable onPress={() => void start(provider)} style={settingsStyles.button} accessibilityRole="button">
 					<Text style={settingsStyles.buttonText}>Get a code</Text>
 				</Pressable>
 			) : null}
-			{device ? (
+			{device && !status ? (
 				<View style={styles.device}>
 					<Text style={styles.deviceHelp}>Enter this code on the page of the provider:</Text>
 					<Text selectable style={styles.code} accessibilityLabel={`Code ${device.user_code.split("").join(" ")}`}>
@@ -92,9 +109,9 @@ function DeviceSheet({ provider, onClose }: { provider: ExternalAuthLinkProvider
 					>
 						<Text style={settingsStyles.buttonText}>Open {new URL(device.verification_uri).host}</Text>
 					</Pressable>
-					{run.isPending ? <ActivityIndicator /> : null}
+					{running ? <ActivityIndicator /> : null}
 				</View>
-			) : run.isPending ? (
+			) : running ? (
 				<ActivityIndicator />
 			) : null}
 			{status ? <SettingsNote>{status}</SettingsNote> : null}

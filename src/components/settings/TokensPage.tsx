@@ -47,20 +47,36 @@ function CreateTokenSheet({ visible, onClose }: { visible: boolean; onClose: () 
 	const maxDays = maxNs > 0 ? Math.floor(maxNs / 86_400_000_000_000) : Number.POSITIVE_INFINITY;
 	const lifetimeDays = chosen === "custom" ? (custom >= 1 && custom <= maxDays ? custom : null) : chosen;
 
-	const create = useMutation({
-		mutationFn: () =>
-			createToken(client, { token_name: name.trim(), lifetime: lifetimeNs(lifetimeDays ?? 0, maxNs), scope: "all" }),
-		onSuccess: (res) => {
+	// Not a useMutation: the new key must live only in this sheet's state,
+	// never in the mutation cache, and only for the request of this sheet.
+	const [creating, setCreating] = useState(false);
+	const [createError, setCreateError] = useState<unknown>(null);
+	const create = async () => {
+		setCreating(true);
+		setCreateError(null);
+		try {
+			const res = await createToken(client, {
+				token_name: name.trim(),
+				lifetime: lifetimeNs(lifetimeDays ?? 0, maxNs),
+				scope: "all",
+			});
 			setKey(res.key);
 			void queryClient.invalidateQueries({ queryKey: tokensKey });
-		},
-	});
+		} catch (err) {
+			setCreateError(err);
+		} finally {
+			setCreating(false);
+		}
+	};
 
 	const close = () => {
+		// The token exists once the request is sent: wait for it, so the user
+		// sees the key or the error.
+		if (creating) return;
 		setName("");
 		setDays(null);
 		setKey(null);
-		create.reset();
+		setCreateError(null);
 		onClose();
 	};
 
@@ -91,11 +107,11 @@ function CreateTokenSheet({ visible, onClose }: { visible: boolean; onClose: () 
 			visible={visible}
 			title="Create token"
 			onCancel={close}
-			onSave={() => create.mutate()}
+			onSave={() => void create()}
 			saveLabel="Create"
-			saving={create.isPending}
+			saving={creating}
 			canSave={!!name.trim() && lifetimeDays !== null && !!config.data}
-			error={create.error ? errorText(create.error, "The token was not created.") : null}
+			error={createError ? errorText(createError, "The token was not created.") : null}
 		>
 			<SettingsNote>Tokens have full access to the Coder API as you.</SettingsNote>
 			<SettingsField

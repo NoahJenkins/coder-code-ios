@@ -16,6 +16,7 @@ import {
 import type { SkillMetadata } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 import {
+	editSkillMarkdown,
 	MAX_PERSONAL_SKILLS,
 	skillBody,
 	skillMarkdown,
@@ -62,7 +63,10 @@ function SkillSheet({
 	const [description, setDescription] = useState(existing?.description ?? "");
 	const [body, setBody] = useState<string | null>(existing ? null : "");
 	const shownBody = body ?? (detail.data ? skillBody(detail.data.content) : "");
-	const content = skillMarkdown(name, description, shownBody);
+	const content =
+		existing && detail.data
+			? editSkillMarkdown(detail.data.content, name, description, shownBody)
+			: skillMarkdown(name, description, shownBody);
 	const nameError = existing ? null : skillNameError(name.trim(), taken);
 
 	const save = useMutation({

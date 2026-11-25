@@ -39,24 +39,27 @@ export function AppearancePage() {
 	const osScheme = useColorScheme() === "light" ? "light" : "dark";
 	const server = useQuery({ queryKey: appearanceKey, queryFn: ({ signal }) => getAppearance(client, signal) });
 
+	// The last reading that the server confirmed. Saves run one at a time, and
+	// each builds its full request from this reading, not from a render's
+	// optimistic data, so a queued save cannot send an old field back.
+	// The cache holds only readings that the server confirmed. Saves run one
+	// at a time (scope), and each builds its full request from the cache at
+	// run time, so a queued save cannot send an old field back.
 	const save = useMutation({
-		mutationFn: (change: Parameters<typeof appearanceRequest>[1]) =>
-			updateAppearance(client, appearanceRequest(server.data!, change, osScheme)),
-		onMutate: async (change) => {
-			await queryClient.cancelQueries({ queryKey: appearanceKey });
-			const before = queryClient.getQueryData<UserAppearanceSettings>(appearanceKey);
-			if (before) queryClient.setQueryData(appearanceKey, { ...before, ...appearanceRequest(before, change, osScheme) });
-			return { before };
-		},
-		onError: (_err, _change, ctx) => {
-			if (ctx?.before) queryClient.setQueryData(appearanceKey, ctx.before);
+		mutationFn: (change: Parameters<typeof appearanceRequest>[1]) => {
+			const base = queryClient.getQueryData<UserAppearanceSettings>(appearanceKey) ?? server.data!;
+			return updateAppearance(client, appearanceRequest(base, change, osScheme));
 		},
 		onSuccess: (data) => queryClient.setQueryData(appearanceKey, data),
-		// One change at a time, in order, as the web queues its saves.
 		scope: { id: "appearance" },
 	});
+	// Show the change that is saving now on top of the confirmed reading.
+	const shown =
+		server.data && save.isPending && save.variables
+			? { ...server.data, ...appearanceRequest(server.data, save.variables, osScheme) }
+			: server.data;
 
-	const pref = server.data ? appPreferenceFor(server.data) : local.pref;
+	const pref = shown ? appPreferenceFor(shown) : local.pref;
 	const choose = (next: AppearancePreference) => {
 		local.choose(next);
 		if (server.data) save.mutate({ pref: next });
@@ -87,7 +90,7 @@ export function AppearancePage() {
 								onPress={() => save.mutate({ vision: v })}
 								last={i === VISIONS.length - 1}
 							>
-								<Check on={colorVisionFor(server.data) === v} />
+								<Check on={!!shown && colorVisionFor(shown) === v} />
 							</SettingsRow>
 						))}
 					</SettingsSection>
@@ -99,7 +102,7 @@ export function AppearancePage() {
 								onPress={() => save.mutate({ font: f.value })}
 								last={i === TERMINAL_FONTS.length - 1}
 							>
-								<Check on={(server.data.terminal_font || "geist-mono") === f.value} />
+								<Check on={(shown?.terminal_font || "geist-mono") === f.value} />
 							</SettingsRow>
 						))}
 					</SettingsSection>

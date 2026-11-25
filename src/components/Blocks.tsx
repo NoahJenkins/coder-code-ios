@@ -151,7 +151,7 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 	const open =
 		toggled ??
 		(isShell
-			? toolStartsOpen(prefs.shell_tool_display_mode, !done || !!result.trim())
+			? toolStartsOpen(prefs.shell_tool_display_mode, !done || !!(harness ? harness.text : result).trim())
 			: diffCount > 0
 				? toolStartsOpen(prefs.code_diff_display_mode, diffCount > 1)
 				: false);

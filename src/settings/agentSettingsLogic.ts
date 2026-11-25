@@ -16,16 +16,40 @@ export const skillNameError = (name: string, taken: readonly string[] = []): str
 	return null;
 };
 
+const oneLine = (s: string) => s.replace(/[\r\n]+/g, " ").trim();
+
 /**
  * The SKILL.md file that the web sends: YAML frontmatter with the name and
- * a quoted description, then the body.
+ * the description, then the body. Both values are quoted, so YAML cannot
+ * read a name such as "123" or "true" as a number or a boolean.
  */
 export const skillMarkdown = (name: string, description: string, body: string): string => {
-	const lines = ["---", `name: ${name.trim()}`];
-	const d = description.replace(/[\r\n]+/g, " ").trim();
+	const lines = ["---", `name: ${JSON.stringify(name.trim())}`];
+	const d = oneLine(description);
 	if (d) lines.push(`description: ${JSON.stringify(d)}`);
 	lines.push("---");
 	return `${lines.join("\n")}\n${body.trim()}\n`;
+};
+
+/**
+ * An edit of an existing SKILL.md: the description and body change, and
+ * every other frontmatter field (for example disable-model-invocation)
+ * stays. Content without frontmatter is rebuilt.
+ */
+export const editSkillMarkdown = (existing: string, name: string, description: string, body: string): string => {
+	const lines = existing.replace(/^\uFEFF/, "").split("\n");
+	const close = lines.findIndex((l, i) => i > 0 && l.trim() === "---");
+	if (lines[0]?.trim() !== "---" || close < 0) return skillMarkdown(name, description, body);
+	const kept: string[] = [];
+	let skipping = false;
+	for (const line of lines.slice(1, close)) {
+		// A field starts at column 0; its continuation lines are indented.
+		if (/^\S/.test(line)) skipping = /^(name|description)\s*:/.test(line);
+		if (!skipping) kept.push(line);
+	}
+	const d = oneLine(description);
+	const head = ["---", `name: ${JSON.stringify(name.trim())}`, ...(d ? [`description: ${JSON.stringify(d)}`] : []), ...kept, "---"];
+	return `${head.join("\n")}\n${body.trim()}\n`;
 };
 
 /** The body of a SKILL.md file: the text after the frontmatter. */
