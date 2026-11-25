@@ -123,3 +123,9 @@ export const createWorkspace = (client: CoderClient, req: CreateWorkspaceRequest
 /** The wildcard host for subdomain apps, or "" when the deployment has none. */
 export const getAppHost = async (client: CoderClient) =>
 	(await client.request<AppHostResponse>("GET", "/api/v2/applications/host")).host;
+
+/** Moves the auto-stop time of a running workspace (later or earlier). */
+export const extendWorkspace = (client: CoderClient, workspaceId: string, deadline: string) =>
+	client.request<{ message: string }>("PUT", `/api/v2/workspaces/${encodeURIComponent(workspaceId)}/extend`, {
+		body: { deadline },
+	});
