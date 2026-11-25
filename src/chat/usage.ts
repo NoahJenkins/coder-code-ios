@@ -124,3 +124,10 @@ export const limitRow = (limit: ChatHarnessRateLimit, now: Date): LimitRow => {
 		expired,
 	};
 };
+
+/** "$12.34", or 4 decimals under a cent ("$0.0042"), as the web's formatCostMicros. */
+export const formatCostMicros = (micros: number): string => {
+	const dollars = micros / 1_000_000;
+	if (dollars !== 0 && Math.abs(dollars) < 0.01) return `$${dollars.toFixed(4)}`;
+	return `$${dollars.toFixed(2)}`;
+};

@@ -1,10 +1,11 @@
 import type { CoderClient } from "./client";
 import type {
 	Chat,
+	ChatCost,
 	ChatHarness,
 	ChatHarnessOption,
-	ChatHarnessRateLimits,
 	ChatHarnessPermissionAnswer,
+	ChatHarnessRateLimits,
 	ChatMessagesResponse,
 	ChatSecretAnswerRequest,
 	ChatSecretAnswerResponse,
@@ -16,6 +17,7 @@ import type {
 	RefreshChatHarnessRateLimitsResponse,
 	UpdateChatHarnessRequest,
 	User,
+	UserAISpendStatus,
 } from "./typesGenerated";
 
 export const getMe = (client: CoderClient, signal?: AbortSignal) =>
@@ -115,3 +117,11 @@ export const answerChatSecret = (client: CoderClient, chatId: string, req: ChatS
 /** Forks a harness chat with its session; returns the new chat. */
 export const forkHarnessChat = (client: CoderClient, chatId: string) =>
 	client.request<Chat>("POST", `/api/v2/chats/${chatId}/harness/fork`);
+
+/** The AI cost of a chat's whole tree (root and subagents). Needs the AI Gateway. */
+export const getChatCost = (client: CoderClient, rootChatId: string, signal?: AbortSignal) =>
+	client.request<ChatCost>("GET", `/api/v2/chats/${encodeURIComponent(rootChatId)}/cost`, { signal });
+
+/** Your AI spend in the current budget period. */
+export const getMyAISpend = (client: CoderClient, signal?: AbortSignal) =>
+	client.request<UserAISpendStatus>("GET", "/api/v2/users/me/ai/spend", { signal });

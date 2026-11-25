@@ -3,7 +3,7 @@ import { useGlobalSearchParams } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { forkHarnessChat, getChat } from "@/api/chats";
+import { forkHarnessChat, getChat, getChatCost } from "@/api/chats";
 import { chatsQueryKey } from "@/chat/useChats";
 import type { Chat, ChatDiffStatus } from "@/api/typesGenerated";
 import { useClient, useSession } from "@/auth/session";
@@ -14,6 +14,7 @@ import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
 import { APPROVALS, effortLabel, harnessValueLabel } from "@/chat/settings";
+import { formatCostMicros } from "@/chat/usage";
 import { useChatSettings } from "@/chat/useChatSettings";
 
 import { statusLabel } from "./StatusBadge";
@@ -113,7 +114,35 @@ function ForkChat({ chat }: { chat: Chat }) {
 	);
 }
 
+/**
+ * The AI cost of the chat's whole tree, as the web's chat summary shows it.
+ * Hidden when the deployment has no AI Gateway (the request fails).
+ */
+function Cost({ chat }: { chat: Chat }) {
+	const client = useClient();
+	const rootId = chat.root_chat_id ?? chat.parent_chat_id ?? chat.id;
+	const cost = useQuery({
+		queryKey: ["chat-cost", rootId],
+		queryFn: ({ signal }) => getChatCost(client, rootId, signal),
+		retry: false,
+		staleTime: 30_000,
+	});
+	if (!cost.data) return null;
+	const unpriced = cost.data.unpriced_request_count;
+	const notes = [
+		chat.parent_chat_id ? "Covers the whole chat, with the chat that started this agent and its other subagents." : null,
+		unpriced > 0 ? `Without unpriced usage from ${unpriced} request${unpriced === 1 ? "" : "s"}.` : null,
+	].filter(Boolean);
+	return (
+		<>
+			<Field label="Cost" value={formatCostMicros(cost.data.total_cost_micros)} />
+			{notes.length > 0 ? <Text style={styles.fieldLabel}>{notes.join(" ")}</Text> : null}
+		</>
+	);
+}
+
 function Details({ chat }: { chat: Chat }) {
+	const { openChat, openWorkspace } = useSplit();
 	const { state } = useSession();
 	const baseURL = state.status === "signedIn" ? state.baseURL : "";
 	const userId = state.status === "signedIn" ? state.user?.id : undefined;
@@ -128,6 +157,17 @@ function Details({ chat }: { chat: Chat }) {
 				<Settings chat={chat} />
 				<Field label="Created" value={new Date(chat.created_at).toLocaleString()} />
 				<Field label="Summary" value={chat.summary} />
+				<Cost chat={chat} />
+				{chat.workspace_id ? (
+					<Pressable onPress={() => openWorkspace(chat.workspace_id!)} accessibilityRole="link">
+						<Text style={styles.link}>Open the workspace</Text>
+					</Pressable>
+				) : null}
+				{chat.parent_chat_id ? (
+					<Pressable onPress={() => openChat(chat.parent_chat_id!)} accessibilityRole="link">
+						<Text style={styles.link}>Open the parent chat</Text>
+					</Pressable>
+				) : null}
 				<Pressable
 					onPress={() => void WebBrowser.openBrowserAsync(`${baseURL}/agents/${chat.id}`)}
 					accessibilityRole="link"
@@ -141,12 +181,18 @@ function Details({ chat }: { chat: Chat }) {
 				<View style={styles.section}>
 					<Text style={styles.sectionTitle}>Subagents</Text>
 					{chat.children.map((child) => (
-						<View key={child.id} style={styles.child}>
-							<Text style={styles.fieldValue} numberOfLines={1}>
+						<Pressable
+							key={child.id}
+							onPress={() => openChat(child.id)}
+							style={({ pressed }) => [styles.child, pressed && styles.pressed]}
+							accessibilityRole="button"
+							accessibilityHint="Opens the subagent's chat"
+						>
+							<Text style={[styles.fieldValue, styles.linkText]} numberOfLines={1}>
 								{child.title}
 							</Text>
 							<Text style={styles.fieldLabel}>{statusLabel(child.status)}</Text>
-						</View>
+						</Pressable>
 					))}
 				</View>
 			) : null}
@@ -190,6 +236,8 @@ export function Inspector() {
 }
 
 const styles = StyleSheet.create({
+	linkText: { color: colors.tint },
+	pressed: { opacity: 0.6 },
 	root: { flex: 1, backgroundColor: colors.groupedBackground },
 	content: { padding: space.lg, gap: space.lg },
 	section: { gap: space.sm, padding: space.md, borderRadius: 12, backgroundColor: colors.card },

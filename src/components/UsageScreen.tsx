@@ -2,11 +2,18 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 
-import { getChatHarnesses, getHarnessRateLimits, refreshHarnessRateLimits } from "@/api/chats";
+import { getChatHarnesses, getHarnessRateLimits, getMyAISpend, refreshHarnessRateLimits } from "@/api/chats";
 import type { ChatHarnessRateLimits } from "@/api/typesGenerated";
 import { listWorkspaces } from "@/api/workspaces";
 import { useClient } from "@/auth/session";
-import { humanDuration, latestRateLimits, type LimitRow, limitRow, type Severity } from "@/chat/usage";
+import {
+	formatCostMicros,
+	humanDuration,
+	latestRateLimits,
+	type LimitRow,
+	limitRow,
+	type Severity,
+} from "@/chat/usage";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
@@ -62,6 +69,57 @@ function LimitWindow({ row, provider, now }: { row: LimitRow; provider: string; 
 					· {time(row.resetsAt)}
 				</Text>
 			) : null}
+		</View>
+	);
+}
+
+/**
+ * Your AI spend against your budget, as the web's sidebar shows it. Hidden
+ * without a budget, or when the deployment has no AI Gateway.
+ */
+function AISpend() {
+	const client = useClient();
+	const spend = useQuery({
+		queryKey: ["ai-spend"],
+		queryFn: ({ signal }) => getMyAISpend(client, signal),
+		refetchInterval: 60_000,
+		retry: false,
+	});
+	const budget = spend.data?.effective_budget;
+	if (!spend.data || !budget) return null;
+	const used = spend.data.current_spend_micros;
+	const limit = budget.spend_limit_micros;
+	const exceeded = used >= limit;
+	const percentLeft = limit > 0 ? Math.max(0, 100 - (used / limit) * 100) : 0;
+	const severity: Severity = exceeded ? "exceeded" : used / limit >= 0.85 ? "warning" : "normal";
+	return (
+		<View style={styles.section}>
+			<View style={styles.sectionHeader}>
+				<Text style={styles.sectionTitle}>AI spend</Text>
+				<Text style={styles.detail}>
+					This period: {time(spend.data.period_start)} to {time(spend.data.period_end)}
+				</Text>
+			</View>
+			<View style={styles.window}>
+				<View style={styles.windowTop}>
+					<Text style={styles.windowName}>
+						{formatCostMicros(used)} of {formatCostMicros(limit)} used
+					</Text>
+					{exceeded ? <Text style={[styles.windowStatus, { color: colors.danger }]}>Limit exceeded</Text> : null}
+				</View>
+				<View
+					style={styles.track}
+					accessible
+					accessibilityRole="progressbar"
+					accessibilityLabel="AI spend"
+					accessibilityValue={{ text: `${Math.round(percentLeft)} percent of the budget left${SEVERITY_TEXT[severity]}` }}
+				>
+					<View style={[styles.fill, { width: `${percentLeft}%`, backgroundColor: barColor(severity) }]} />
+				</View>
+				<Text style={styles.detail}>
+					{budget.limit_source === "user_override" ? "Your own limit." : "Your group's limit."}
+				</Text>
+			</View>
 		</View>
 	);
 }
@@ -205,6 +263,7 @@ export function UsageScreen() {
 						))}
 					</View>
 				) : null}
+				<AISpend />
 				{reports.isLoading ? <ActivityIndicator style={styles.spinner} /> : null}
 				{reports.error ? (
 					<Text style={styles.error}>The limits did not load: {(reports.error as Error).message}</Text>
