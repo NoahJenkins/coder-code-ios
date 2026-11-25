@@ -40,9 +40,9 @@ function Item({
 			</View>
 			<View style={styles.body}>
 				<MarkdownText text={item.content} />
-				{item.actions.length > 0 ? (
+				{(item.actions ?? []).length > 0 ? (
 					<View style={styles.actions}>
-						{item.actions.map((a) => (
+						{(item.actions ?? []).map((a) => (
 							<Pressable
 								key={`${a.label}-${a.url}`}
 								onPress={() => onAction(a.url)}
@@ -85,12 +85,12 @@ export function InboxScreen() {
 				return openWorkspace(ws.id);
 			} catch {
 				// Not found here (for example deleted): the web page can say why.
-				return void Linking.openURL(url);
+				return void Linking.openURL(new URL(url, client.baseURL).toString()).catch(() => undefined);
 			} finally {
 				setOpening(null);
 			}
 		}
-		void Linking.openURL(target.url);
+		void Linking.openURL(target.url).catch(() => undefined);
 	};
 
 	return (

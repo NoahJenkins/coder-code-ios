@@ -131,3 +131,9 @@ export const getWorkspaceByName = (client: CoderClient, owner: string, name: str
 		`/api/v2/users/${encodeURIComponent(owner)}/workspace/${encodeURIComponent(name)}`,
 		{ signal },
 	);
+
+/** Moves the auto-stop time of a running workspace (later or earlier). */
+export const extendWorkspace = (client: CoderClient, workspaceId: string, deadline: string) =>
+	client.request<{ message: string }>("PUT", `/api/v2/workspaces/${encodeURIComponent(workspaceId)}/extend`, {
+		body: { deadline },
+	});

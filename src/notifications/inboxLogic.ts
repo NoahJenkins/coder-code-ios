@@ -50,7 +50,13 @@ export const inboxTarget = (url: string, baseURL: string): InboxTarget => {
 		const chat = /^\/agents\/([0-9a-f-]{36})\/?$/i.exec(parsed.pathname);
 		if (chat) return { kind: "chat", id: chat[1] };
 		const ws = /^\/@([^/]+)\/([^/]+)\/?$/.exec(parsed.pathname);
-		if (ws) return { kind: "workspace", owner: decodeURIComponent(ws[1]), name: decodeURIComponent(ws[2]) };
+		if (ws) {
+			try {
+				return { kind: "workspace", owner: decodeURIComponent(ws[1]), name: decodeURIComponent(ws[2]) };
+			} catch {
+				// A broken escape: let the browser handle it.
+			}
+		}
 	}
 	return { kind: "url", url: parsed.toString() };
 };
