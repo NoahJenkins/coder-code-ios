@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getChat, getChatMessages, interruptChat, sendChatMessage } from "@/api/chats";
+import { editChatMessage, getChat, getChatMessages, interruptChat, sendChatMessage } from "@/api/chats";
 import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
 import type { ChatBusyBehavior, ChatStreamEvent } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
 import {
+	applyEdited,
 	applyPage,
 	applySent,
 	applyStreamBatch,
@@ -143,6 +144,19 @@ export const useChatTimeline = (chatId: string) => {
 	// The stream's status is newer than the REST chat's status once it arrives.
 	const status = timeline.status ?? chat.data?.status;
 
+	const edit = useCallback(
+		async (messageId: number, text: string, options: { model_config_id?: string; reasoning_effort?: string } = {}) => {
+			const res = await editChatMessage(client, chatId, messageId, {
+				content: [{ type: "text", text }],
+				model_config_id: options.model_config_id,
+				reasoning_effort: options.reasoning_effort,
+			});
+			setTimeline((prev) => applyEdited(prev, messageId, res));
+			return res;
+		},
+		[client, chatId],
+	);
+
 	return {
 		chat: chat.data,
 		timeline,
@@ -152,6 +166,7 @@ export const useChatTimeline = (chatId: string) => {
 		socketStatus,
 		loadOlder,
 		send,
+		edit,
 		interrupt,
 	};
 };

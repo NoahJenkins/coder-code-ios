@@ -290,3 +290,24 @@ export const resetTransport = (state: TimelineState): TimelineState => ({
 
 export const lastMessageID = (state: TimelineState): number | undefined =>
 	state.messages.at(-1)?.id;
+
+/**
+ * An edited user message: drop the messages that the server deleted and
+ * add its new ones. The stream can already have sent the new turn (after
+ * its history reset), so newer messages, the live output, and the queue
+ * stay. Without a deleted list (an older server), drop the edited message
+ * and everything after it, as the server did.
+ */
+export const applyEdited = (
+	state: TimelineState,
+	editedId: number,
+	res: { message: ChatMessage; messages?: readonly ChatMessage[]; deleted_message_ids?: readonly number[] },
+): TimelineState => {
+	const incoming = res.messages ?? [res.message];
+	const deleted = res.deleted_message_ids;
+	const kept =
+		deleted && deleted.length > 0
+			? state.messages.filter((m) => !deleted.includes(m.id))
+			: state.messages.filter((m) => m.id < editedId);
+	return { ...state, messages: mergeMessages(kept, incoming) };
+};

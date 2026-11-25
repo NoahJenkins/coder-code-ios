@@ -13,6 +13,7 @@ import type {
 	CreateChatMessageRequest,
 	CreateChatMessageResponse,
 	CreateChatRequest,
+	EditChatMessageResponse,
 	OrganizationChatModelsResponse,
 	RefreshChatHarnessRateLimitsRequest,
 	RefreshChatHarnessRateLimitsResponse,
@@ -119,6 +120,32 @@ export const answerChatSecret = (client: CoderClient, chatId: string, req: ChatS
 /** Forks a harness chat with its session; returns the new chat. */
 export const forkHarnessChat = (client: CoderClient, chatId: string) =>
 	client.request<Chat>("POST", `/api/v2/chats/${chatId}/harness/fork`);
+
+/**
+ * Edits a sent user message. The server removes it and every later
+ * message, clears the queue, and runs a new turn from the edited text.
+ */
+export const editChatMessage = (
+	client: CoderClient,
+	chatId: string,
+	messageId: number,
+	req: { content: { type: "text"; text: string }[]; model_config_id?: string; reasoning_effort?: string },
+) =>
+	client.request<EditChatMessageResponse>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}/messages/${messageId}`, {
+		body: req,
+	});
+
+/** Moves a queued message into the current turn ("Send now"). */
+export const promoteQueuedMessage = (client: CoderClient, chatId: string, queuedId: number) =>
+	client.request<void>("POST", `/api/v2/chats/${encodeURIComponent(chatId)}/queue/${queuedId}/promote`);
+
+/** Edits a queued message: `editing: true` holds it while the user types. */
+export const editQueuedMessage = (
+	client: CoderClient,
+	chatId: string,
+	queuedId: number,
+	req: { content?: { type: "text"; text: string }[]; editing?: boolean },
+) => client.request<unknown>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}/queue/${queuedId}`, { body: req });
 
 /**
  * Changes a chat: title, archived, pin order, read state, or plan mode.

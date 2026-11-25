@@ -40,7 +40,7 @@ describe("ask_user_question", () => {
 	it("finds the newest question and the answers already sent", () => {
 		const rows: Row[] = [
 			{ kind: "assistant", key: "a", blocks: [ask("q1")], live: false, turnKey: "a" },
-			{ kind: "user", key: "u", text: "Postgres", attachments: 0, createdAt: "" },
+			{ kind: "user", key: "u", id: 1, text: "Postgres", attachments: 0, createdAt: "" },
 			{ kind: "assistant", key: "b", blocks: [ask("q2")], live: false, turnKey: "b" },
 		];
 		const state = askState(rows);

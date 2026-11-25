@@ -3,7 +3,7 @@ import type { ChatMessage, ChatMessagePart, ChatQueuedMessage } from "@/api/type
 import { applyLivePart, type LiveBlock } from "./timeline";
 
 export type Row =
-	| { kind: "user"; key: string; text: string; attachments: number; createdAt: string }
+	| { kind: "user"; key: string; id: number; text: string; attachments: number; createdAt: string }
 	| {
 			kind: "assistant";
 			key: string;
@@ -20,7 +20,15 @@ export type Row =
 			 */
 			turnKey: string;
 	  }
-	| { kind: "queued"; key: string; id: number; text: string };
+	| {
+			kind: "queued";
+			key: string;
+			id: number;
+			text: string;
+			/** "steer" runs in the current turn, "queue" after it. */
+			busyBehavior?: string;
+			editing: boolean;
+	  };
 
 const textOf = (parts: readonly ChatMessagePart[] | undefined): string =>
 	(parts ?? [])
@@ -54,6 +62,7 @@ export const buildRows = (
 				rows.push({
 					kind: "user",
 					key: `m${message.id}`,
+					id: message.id,
 					text: textOf(message.content),
 					attachments: countAttachments(message.content),
 					createdAt: message.created_at,
@@ -111,7 +120,14 @@ export const buildRows = (
 	}
 
 	for (const q of queued) {
-		rows.push({ kind: "queued", key: `q${q.id}`, id: q.id, text: textOf(q.content) });
+		rows.push({
+			kind: "queued",
+			key: `q${q.id}`,
+			id: q.id,
+			text: textOf(q.content),
+			busyBehavior: q.busy_behavior,
+			editing: !!q.editing_since,
+		});
 	}
 
 	return rows.filter((r) => r.kind !== "assistant" || r.blocks.length > 0 || r.live);
