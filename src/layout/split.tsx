@@ -31,6 +31,8 @@ interface SplitContextValue {
 	openUsage: () => void;
 	/** Opens the settings list. */
 	openSettings: () => void;
+	/** Opens the notifications inbox. */
+	openInbox: () => void;
 	/** Goes back to the list, for example after a workspace is deleted. */
 	showList: () => void;
 }
@@ -66,6 +68,11 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 		ref.current?.show("secondary");
 	}, []);
 
+	const openInbox = useCallback(() => {
+		router.navigate("/inbox");
+		ref.current?.show("secondary");
+	}, []);
+
 	const showList = useCallback(() => {
 		// In the Expo Go stack, go back to the list (or replace the screen
 		// with it), so a back swipe cannot return to a deleted workspace.
@@ -87,9 +94,10 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 			openWorkspace,
 			openUsage,
 			openSettings,
+			openInbox,
 			showList,
 		}),
-		[collapsed, inspectorOpen, section, openChat, openWorkspace, openUsage, openSettings, showList],
+		[collapsed, inspectorOpen, section, openChat, openWorkspace, openUsage, openSettings, openInbox, showList],
 	);
 	return <SplitContext.Provider value={value}>{children}</SplitContext.Provider>;
 }

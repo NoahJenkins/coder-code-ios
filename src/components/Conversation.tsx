@@ -1,17 +1,24 @@
+import { useQueryClient } from "@tanstack/react-query";
+import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 import {
+	ActionSheetIOS,
 	ActivityIndicator,
+	Alert,
 	FlatList,
 	KeyboardAvoidingView,
 	Pressable,
+	Share,
 	StyleSheet,
 	Text,
 	View,
 } from "react-native";
 
-import { deleteQueuedMessage } from "@/api/chats";
+import { deleteQueuedMessage, editQueuedMessage, promoteQueuedMessage, updateChat } from "@/api/chats";
+import type { Chat } from "@/api/typesGenerated";
 import { useClient, useSession } from "@/auth/session";
 import { ChatAnswerContext } from "@/chat/answerContext";
+import { askState, IMPLEMENT_PLAN_TEXT } from "@/chat/builtInTools";
 import { compactTokens, contextUsage, waitsForAnswer } from "@/chat/harnessTools";
 import { buildRows, type Row } from "@/chat/rows";
 import { isBusy } from "@/chat/timeline";
@@ -33,25 +40,101 @@ import { StatusBadge } from "./StatusBadge";
 /** The widest a message column gets, so lines stay readable on the inner display. */
 const MAX_CONTENT_WIDTH = 760;
 
+/** What a row's long press and queued buttons do. */
+interface RowActions {
+	canEdit: boolean;
+	onEdit: (messageId: number, text: string) => void;
+	onPromote: (queuedId: number) => void;
+	onEditQueued: (queuedId: number, text: string) => void;
+	/** Ends a held edit (for example after a failed save or a restart). */
+	onRelease: (queuedId: number) => void;
+}
+
+const showError = (title: string) => (err: unknown) =>
+	Alert.alert(title, err instanceof Error && err.message ? err.message : "Try again.");
+
+/** Copies text; the module loads on first use (older builds lack it). */
+const copyText = async (text: string) => {
+	try {
+		const Clipboard = await import("expo-clipboard");
+		await Clipboard.setStringAsync(text);
+		void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+	} catch {
+		// No clipboard module in this build: the share sheet can copy.
+		void Share.share({ message: text });
+	}
+};
+
+/** Edits a queued message: it waits while the user types, as on the web. */
+const editQueued = async (client: ReturnType<typeof useClient>, chatId: string, id: number, text: string) => {
+	try {
+		await editQueuedMessage(client, chatId, id, { editing: true });
+	} catch (err) {
+		return showError("The message cannot be edited")(err);
+	}
+	Alert.prompt(
+		"Edit queued message",
+		undefined,
+		[
+			{
+				text: "Cancel",
+				style: "cancel",
+				onPress: () => void editQueuedMessage(client, chatId, id, { editing: false }).catch(() => undefined),
+			},
+			{
+				text: "Save",
+				onPress: (next?: string) => {
+					const value = (next ?? "").trim();
+					void editQueuedMessage(client, chatId, id, {
+						...(value ? { content: [{ type: "text", text: value }] } : {}),
+						editing: false,
+					}).catch(showError("The message was not saved."));
+				},
+			},
+		],
+		"plain-text",
+		text,
+	);
+};
+
 function RowView({
 	row,
 	open,
+	actions,
 	layout,
 	onCancelQueued,
 }: {
 	row: Row;
 	/** The newest turn, while the agent runs or waits for the user. */
 	open: boolean;
+	actions: RowActions;
 	layout: LayoutClass;
 	onCancelQueued: (id: number) => void;
 }) {
 	const width = layout === "regular" ? styles.regularWidth : undefined;
 	switch (row.kind) {
-		case "user":
+		case "user": {
+			// An edit sends text only, so a message with files cannot be edited without losing them.
+			const editable = actions.canEdit && row.attachments === 0 && row.files.length === 0;
+			const showMessageMenu = () => {
+				const items = [
+					{ label: "Copy", run: () => void copyText(row.text) },
+					...(editable ? [{ label: "Edit", run: () => actions.onEdit(row.id, row.text) }] : []),
+				];
+				ActionSheetIOS.showActionSheetWithOptions(
+					{ options: [...items.map((i) => i.label), "Cancel"], cancelButtonIndex: items.length },
+					(i) => items[i]?.run(),
+				);
+			};
 			return (
 				<View style={[styles.userRow, width]}>
 					<MessageAttachments files={row.files} />
-					<View style={[styles.userBubble, !row.text && row.files.length > 0 && styles.hidden]}>
+					<Pressable
+						style={[styles.userBubble, !row.text && row.files.length > 0 && styles.hidden]}
+						onLongPress={showMessageMenu}
+						accessibilityActions={[{ name: "longpress", label: "Message actions" }]}
+						onAccessibilityAction={showMessageMenu}
+					>
 						<Text style={styles.userText} selectable>
 							{row.text || (row.files.length > 0 ? "" : "(attachment)")}
 						</Text>
@@ -60,25 +143,52 @@ function RowView({
 								{row.attachments === 1 ? "1 attachment" : `${row.attachments} attachments`}
 							</Text>
 						) : null}
-					</View>
+					</Pressable>
 				</View>
 			);
+		}
 		case "assistant":
 			return (
-				<View style={[styles.assistantRow, width]}>
+				<Pressable
+					style={[styles.assistantRow, width]}
+					onLongPress={() => {
+						const text = row.blocks.flatMap((b) => (b.kind === "text" ? [b.text] : [])).join("\n\n");
+						if (text) void copyText(text);
+					}}
+					accessibilityHint="Touch and hold to copy the answer"
+				>
 					<AssistantTurn row={row} open={open} />
 					{row.live && row.blocks.length === 0 ? <ActivityIndicator style={styles.liveSpinner} /> : null}
-				</View>
+				</Pressable>
 			);
 		case "queued":
 			return (
 				<View style={[styles.userRow, width]}>
 					<View style={[styles.userBubble, styles.queuedBubble]}>
-						<Text style={styles.queuedLabel}>Queued</Text>
+						<Text style={styles.queuedLabel}>
+							{row.editing ? "Editing" : row.busyBehavior === "steer" ? "Next step" : "After turn"}
+						</Text>
 						<Text style={styles.queuedText}>{row.text}</Text>
-						<Pressable onPress={() => onCancelQueued(row.id)} hitSlop={8} accessibilityRole="button">
-							<Text style={styles.cancel}>Remove</Text>
-						</Pressable>
+						<View style={styles.queuedButtons}>
+							{row.busyBehavior !== "steer" && actions.canEdit ? (
+								<Pressable onPress={() => actions.onPromote(row.id)} hitSlop={8} accessibilityRole="button">
+									<Text style={styles.cancel}>Send now</Text>
+								</Pressable>
+							) : null}
+							{actions.canEdit ? (
+								<Pressable onPress={() => actions.onEditQueued(row.id, row.text)} hitSlop={8} accessibilityRole="button">
+									<Text style={styles.cancel}>Edit</Text>
+								</Pressable>
+							) : null}
+							{actions.canEdit && row.editing ? (
+								<Pressable onPress={() => actions.onRelease(row.id)} hitSlop={8} accessibilityRole="button">
+									<Text style={styles.cancel}>Release</Text>
+								</Pressable>
+							) : null}
+							<Pressable onPress={() => onCancelQueued(row.id)} hitSlop={8} accessibilityRole="button">
+								<Text style={styles.cancel}>Remove</Text>
+							</Pressable>
+						</View>
 					</View>
 				</View>
 			);
@@ -89,7 +199,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const client = useClient();
 	const layout = useLayoutClass();
 	const { inspectorOpen, setInspectorOpen } = useSplit();
-	const { chat, timeline, status, loaded, loadError, socketStatus, loadOlder, send, interrupt } =
+	const { chat, timeline, status, loaded, loadError, socketStatus, loadOlder, send, edit, interrupt } =
 		useChatTimeline(chatId);
 
 	const rows = useMemo(
@@ -109,7 +219,9 @@ export function Conversation({ chatId }: { chatId: string }) {
 	// Only the owner answers requests and changes settings (the server checks
 	// too). A session restored offline has no user yet: let the server decide.
 	const isOwner = !!chat && !chat.archived && (!userId || userId === chat.owner_id);
-	const answer = useMemo(() => ({ chatId, canAnswer: isOwner }), [chatId, isOwner]);
+	const queryClient = useQueryClient();
+	const asks = useMemo(() => askState([...rows].reverse()), [rows]);
+	const idle = !busy && status !== "requires_action" && timeline.live.length === 0;
 	// A harness that waits for a permission or secret answer keeps the chat
 	// "running": show that it needs the user.
 	const waiting = useMemo(
@@ -119,8 +231,62 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const usage = contextUsage(chat?.harness);
 	const lastError = timeline.error ?? chat?.last_error;
 	const settings = useChatSettings(chat);
-	const withSettings = (text: string, options: { fileIds?: readonly string[] } = {}) =>
-		send(text, { ...(settings.kind === "builtIn" ? settings.messageSettings() : {}), ...options });
+	const withSettings = (
+		text: string,
+		extra: { plan_mode?: "plan" | ""; busyBehavior?: "steer" | "queue"; fileIds?: readonly string[] } = {},
+	) => send(text, { ...(settings.kind === "builtIn" ? settings.messageSettings() : {}), ...extra });
+	const answer = {
+		chatId,
+		canAnswer: isOwner,
+		idle,
+		latestAskId: asks.latestAskId,
+		askAnswers: asks.answers,
+		send: (text: string) => withSettings(text),
+		implementPlan: async () => {
+			const res = await withSettings(IMPLEMENT_PLAN_TEXT, { plan_mode: "" });
+			queryClient.setQueryData<Chat>(["chat", chatId], (prev) => (prev ? { ...prev, plan_mode: undefined } : prev));
+			return res;
+		},
+	};
+	// Plan mode (built-in agent only): the agent plans before it changes code.
+	const planMode =
+		settings.kind === "builtIn" && chat && !chat.harness && isOwner
+			? {
+					on: chat.plan_mode === "plan",
+					set: async (on: boolean) => {
+						const before = chat.plan_mode;
+						queryClient.setQueryData<Chat>(["chat", chatId], (prev) =>
+							prev ? { ...prev, plan_mode: on ? "plan" : undefined } : prev,
+						);
+						try {
+							await updateChat(client, chatId, { plan_mode: on ? "plan" : "" });
+						} catch (err) {
+							queryClient.setQueryData<Chat>(["chat", chatId], (prev) =>
+								prev ? { ...prev, plan_mode: before } : prev,
+							);
+							throw err;
+						}
+					},
+				}
+			: undefined;
+	// A sent message being edited in the composer.
+	const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+	const onSend = async (text: string, options?: { busyBehavior?: "steer" | "queue"; fileIds?: readonly string[] }) => {
+		if (!editing) return withSettings(text, options);
+		const session = editing;
+		const res = await edit(session.id, text, settings.kind === "builtIn" ? settings.messageSettings() : {});
+		// Close only this edit: the user may have started another one meanwhile.
+		setEditing((current) => (current === session ? null : current));
+		return res;
+	};
+	const rowActions: RowActions = {
+		canEdit: isOwner,
+		onEdit: (id, text) => setEditing({ id, text }),
+		onPromote: (id) => void promoteQueuedMessage(client, chatId, id).catch(showError("The message was not sent.")),
+		onEditQueued: (id, text) => editQueued(client, chatId, id, text),
+		onRelease: (id) =>
+			void editQueuedMessage(client, chatId, id, { editing: false }).catch(showError("The message was not released.")),
+	};
 
 	return (
 		<ChatAnswerContext.Provider value={answer}>
@@ -176,6 +342,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 							<RowView
 								row={item}
 								open={item.key === openTurnKey}
+								actions={rowActions}
 								layout={layout}
 								onCancelQueued={(id) => void deleteQueuedMessage(client, chatId, id)}
 							/>
@@ -207,12 +374,15 @@ export function Conversation({ chatId }: { chatId: string }) {
 					</View>
 				) : null}
 
-				<ChatSettingsBar settings={settings} layout={layout} />
+				<ChatSettingsBar settings={settings} layout={layout} planMode={planMode} />
 				<Composer
+					key={editing ? `edit-${editing.id}` : chatId}
+					editing={editing}
+					onCancelEdit={() => setEditing(null)}
 					chatId={chatId}
 					busy={busy}
 					layout={layout}
-					onSend={withSettings}
+					onSend={onSend}
 					organizationId={chat?.organization_id}
 					onStop={interrupt}
 					attached={settings.kind !== "none"}
@@ -226,6 +396,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 
 const styles = StyleSheet.create({
 	hidden: { display: "none" },
+	queuedButtons: { flexDirection: "row", gap: space.lg },
 	root: { flex: 1, backgroundColor: colors.background },
 	flex: { flex: 1 },
 	header: {

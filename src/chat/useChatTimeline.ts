@@ -1,12 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getChat, getChatMessages, interruptChat, sendChatMessage } from "@/api/chats";
+import { editChatMessage, getChat, getChatMessages, interruptChat, sendChatMessage } from "@/api/chats";
 import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
 import type { ChatBusyBehavior, ChatStreamEvent } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
 import {
+	applyEdited,
 	applyPage,
 	applySent,
 	applyStreamBatch,
@@ -104,6 +105,9 @@ export const useChatTimeline = (chatId: string) => {
 				reasoning_effort?: string;
 				/** Uploaded chat files, sent after the text as the web does. */
 				fileIds?: readonly string[];
+
+				/** "" ends plan mode with this message (the web's Implement). */
+				plan_mode?: "plan" | "";
 			} = {},
 		) => {
 			const res = await sendChatMessage(client, chatId, {
@@ -112,6 +116,7 @@ export const useChatTimeline = (chatId: string) => {
 					...(options.fileIds ?? []).map((file_id) => ({ type: "file" as const, file_id })),
 				],
 				busy_behavior: options.busyBehavior,
+				...(options.plan_mode !== undefined ? { plan_mode: options.plan_mode as "plan" } : {}),
 				// The built-in agent's model and effort apply per message.
 				model_config_id: options.model_config_id,
 				reasoning_effort: options.reasoning_effort,
@@ -145,6 +150,19 @@ export const useChatTimeline = (chatId: string) => {
 	// The stream's status is newer than the REST chat's status once it arrives.
 	const status = timeline.status ?? chat.data?.status;
 
+	const edit = useCallback(
+		async (messageId: number, text: string, options: { model_config_id?: string; reasoning_effort?: string } = {}) => {
+			const res = await editChatMessage(client, chatId, messageId, {
+				content: [{ type: "text", text }],
+				model_config_id: options.model_config_id,
+				reasoning_effort: options.reasoning_effort,
+			});
+			setTimeline((prev) => applyEdited(prev, messageId, res));
+			return res;
+		},
+		[client, chatId],
+	);
+
 	return {
 		chat: chat.data,
 		timeline,
@@ -154,6 +172,7 @@ export const useChatTimeline = (chatId: string) => {
 		socketStatus,
 		loadOlder,
 		send,
+		edit,
 		interrupt,
 	};
 };

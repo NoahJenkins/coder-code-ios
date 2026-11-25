@@ -1,23 +1,29 @@
 import type { CoderClient } from "./client";
 import type {
 	Chat,
+	ChatCost,
+	ChatDiffContents,
 	ChatFileDownloadURLResponse,
 	ChatHarness,
 	ChatHarnessOption,
 	ChatHarnessPermissionAnswer,
 	ChatHarnessRateLimits,
 	ChatMessagesResponse,
+	ChatPlanMode,
 	ChatSecretAnswerRequest,
 	ChatSecretAnswerResponse,
 	CreateChatMessageRequest,
 	CreateChatMessageResponse,
 	CreateChatRequest,
+	EditChatMessageResponse,
 	OrganizationChatModelsResponse,
 	RefreshChatHarnessRateLimitsRequest,
 	RefreshChatHarnessRateLimitsResponse,
 	UpdateChatHarnessRequest,
+	UpdateChatRequest,
 	UploadChatFileResponse,
 	User,
+	UserAISpendStatus,
 } from "./typesGenerated";
 
 export const getMe = (client: CoderClient, signal?: AbortSignal) =>
@@ -141,3 +147,55 @@ export const chatFileURL = (client: CoderClient, fileId: string) =>
 /** A signed download URL (valid for 5 minutes, no header needed), for the browser or the share sheet. */
 export const getChatFileDownloadURL = (client: CoderClient, fileId: string) =>
 	client.request<ChatFileDownloadURLResponse>("POST", `/api/v2/chats/files/${encodeURIComponent(fileId)}/download-url`);
+
+/** The chat's pull request or branch diff as one unified diff. */
+export const getChatDiff = (client: CoderClient, chatId: string, signal?: AbortSignal) =>
+	client.request<ChatDiffContents>("GET", `/api/v2/chats/${encodeURIComponent(chatId)}/diff`, { signal });
+
+/**
+ * Edits a sent user message. The server removes it and every later
+ * message, clears the queue, and runs a new turn from the edited text.
+ */
+export const editChatMessage = (
+	client: CoderClient,
+	chatId: string,
+	messageId: number,
+	req: { content: { type: "text"; text: string }[]; model_config_id?: string; reasoning_effort?: string },
+) =>
+	client.request<EditChatMessageResponse>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}/messages/${messageId}`, {
+		body: req,
+	});
+
+/** Moves a queued message into the current turn ("Send now"). */
+export const promoteQueuedMessage = (client: CoderClient, chatId: string, queuedId: number) =>
+	client.request<void>("POST", `/api/v2/chats/${encodeURIComponent(chatId)}/queue/${queuedId}/promote`);
+
+/** Edits a queued message: `editing: true` holds it while the user types. */
+export const editQueuedMessage = (
+	client: CoderClient,
+	chatId: string,
+	queuedId: number,
+	req: { content?: { type: "text"; text: string }[]; editing?: boolean },
+) => client.request<unknown>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}/queue/${queuedId}`, { body: req });
+
+/**
+ * Changes a chat: title, archived, pin order, read state, or plan mode.
+ * An empty plan_mode clears it (the generated type cannot say so).
+ */
+export const updateChat = (
+	client: CoderClient,
+	chatId: string,
+	body: Omit<UpdateChatRequest, "plan_mode"> & { plan_mode?: ChatPlanMode | "" },
+) => client.request<void>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}`, { body });
+
+/** A stored chat file as text (for example a proposed plan). */
+export const getChatFileText = (client: CoderClient, fileId: string, signal?: AbortSignal) =>
+	client.request<string>("GET", `/api/v2/chats/files/${encodeURIComponent(fileId)}`, { signal, text: true });
+
+/** The AI cost of a chat's whole tree (root and subagents). Needs the AI Gateway. */
+export const getChatCost = (client: CoderClient, rootChatId: string, signal?: AbortSignal) =>
+	client.request<ChatCost>("GET", `/api/v2/chats/${encodeURIComponent(rootChatId)}/cost`, { signal });
+
+/** Your AI spend in the current budget period. */
+export const getMyAISpend = (client: CoderClient, signal?: AbortSignal) =>
+	client.request<UserAISpendStatus>("GET", "/api/v2/users/me/ai/spend", { signal });
