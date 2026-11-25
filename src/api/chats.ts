@@ -1,11 +1,13 @@
 import type { CoderClient } from "./client";
 import type {
 	Chat,
+	ChatCost,
 	ChatHarness,
 	ChatHarnessOption,
 	ChatHarnessPermissionAnswer,
 	ChatHarnessRateLimits,
 	ChatMessagesResponse,
+	ChatPlanMode,
 	ChatSecretAnswerRequest,
 	ChatSecretAnswerResponse,
 	CreateChatMessageRequest,
@@ -16,7 +18,9 @@ import type {
 	RefreshChatHarnessRateLimitsRequest,
 	RefreshChatHarnessRateLimitsResponse,
 	UpdateChatHarnessRequest,
+	UpdateChatRequest,
 	User,
+	UserAISpendStatus,
 } from "./typesGenerated";
 
 export const getMe = (client: CoderClient, signal?: AbortSignal) =>
@@ -142,3 +146,25 @@ export const editQueuedMessage = (
 	queuedId: number,
 	req: { content?: { type: "text"; text: string }[]; editing?: boolean },
 ) => client.request<unknown>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}/queue/${queuedId}`, { body: req });
+
+/**
+ * Changes a chat: title, archived, pin order, read state, or plan mode.
+ * An empty plan_mode clears it (the generated type cannot say so).
+ */
+export const updateChat = (
+	client: CoderClient,
+	chatId: string,
+	body: Omit<UpdateChatRequest, "plan_mode"> & { plan_mode?: ChatPlanMode | "" },
+) => client.request<void>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}`, { body });
+
+/** A stored chat file as text (for example a proposed plan). */
+export const getChatFileText = (client: CoderClient, fileId: string, signal?: AbortSignal) =>
+	client.request<string>("GET", `/api/v2/chats/files/${encodeURIComponent(fileId)}`, { signal, text: true });
+
+/** The AI cost of a chat's whole tree (root and subagents). Needs the AI Gateway. */
+export const getChatCost = (client: CoderClient, rootChatId: string, signal?: AbortSignal) =>
+	client.request<ChatCost>("GET", `/api/v2/chats/${encodeURIComponent(rootChatId)}/cost`, { signal });
+
+/** Your AI spend in the current budget period. */
+export const getMyAISpend = (client: CoderClient, signal?: AbortSignal) =>
+	client.request<UserAISpendStatus>("GET", "/api/v2/users/me/ai/spend", { signal });
