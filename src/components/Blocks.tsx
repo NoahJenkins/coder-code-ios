@@ -8,6 +8,7 @@ import {
 	useColorScheme,
 	View,
 } from "react-native";
+import { reasoningStartsOpen, toolStartsOpen, useDisplayPreferences } from "@/settings/displayPrefs";
 import { useMarkdown } from "react-native-marked";
 
 import {
@@ -134,23 +135,33 @@ function DiffView({ diff }: { diff: HarnessDiff }) {
  * read, as the web UI does.
  */
 export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }> }) {
-	const [open, setOpen] = useState(false);
+	const prefs = useDisplayPreferences();
+	// Null until the user taps: then the card follows the display settings.
+	const [toggled, setOpen] = useState<boolean | null>(null);
 	const done = block.result !== undefined;
 	const result = block.result ?? "";
 	const harness = parseHarnessResult(block.result);
 	const command = harnessCommand(parseArgs(block.args));
 	const path = toolPath(block.args, harness);
 	const failed = block.isError || harness?.status === "failed";
-	const summary =
-		harness?.kind === "execute" || (!harness && command)
-			? command || summarizeArgs(block.args)
-			: path ?? summarizeArgs(block.args);
+	const isShell = harness?.kind === "execute" || (!harness && !!command);
+	const diffCount = harness?.diffs.length ?? 0;
+	// The web's "auto": shell commands open while running or with output;
+	// edits of more than one file open; one-file writes stay closed.
+	const open =
+		toggled ??
+		(isShell
+			? toolStartsOpen(prefs.shell_tool_display_mode, !done || !!result.trim())
+			: diffCount > 0
+				? toolStartsOpen(prefs.code_diff_display_mode, diffCount > 1)
+				: false);
+	const summary = isShell ? command || summarizeArgs(block.args) : path ?? summarizeArgs(block.args);
 	return (
 		<View style={styles.tool}>
 			<Pressable
 				onPress={() => {
 					void Haptics.selectionAsync();
-					setOpen((v) => !v);
+					setOpen(!open);
 				}}
 				style={styles.toolHeader}
 				accessibilityRole="button"
@@ -223,10 +234,12 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 
 /** Reasoning, collapsed to one line by default. */
 export function ReasoningBlock({ text, live }: { text: string; live: boolean }) {
-	const [open, setOpen] = useState(false);
+	const prefs = useDisplayPreferences();
+	const [toggled, setOpen] = useState<boolean | null>(null);
+	const open = toggled ?? reasoningStartsOpen(prefs.thinking_display_mode, live);
 	return (
 		<Pressable
-			onPress={() => setOpen((v) => !v)}
+			onPress={() => setOpen(!open)}
 			style={styles.reasoning}
 			accessibilityRole="button"
 			accessibilityState={{ expanded: open }}
