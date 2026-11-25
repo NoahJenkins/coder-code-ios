@@ -102,11 +102,14 @@ export const useChatTimeline = (chatId: string) => {
 				busyBehavior?: ChatBusyBehavior;
 				model_config_id?: string;
 				reasoning_effort?: string;
+				/** "" ends plan mode with this message (the web's Implement). */
+				plan_mode?: "plan" | "";
 			} = {},
 		) => {
 			const res = await sendChatMessage(client, chatId, {
 				content: [{ type: "text", text }],
 				busy_behavior: options.busyBehavior,
+				...(options.plan_mode !== undefined ? { plan_mode: options.plan_mode as "plan" } : {}),
 				// The built-in agent's model and effort apply per message.
 				model_config_id: options.model_config_id,
 				reasoning_effort: options.reasoning_effort,
