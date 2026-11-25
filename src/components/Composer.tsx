@@ -1,6 +1,15 @@
 import * as Haptics from "expo-haptics";
 import { useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import {
+	ActionSheetIOS,
+	ActivityIndicator,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	Text,
+	TextInput,
+	View,
+} from "react-native";
 
 import type { ChatHarnessCommand } from "@/api/typesGenerated";
 
@@ -13,36 +22,50 @@ interface Props {
 	chatId: string;
 	busy: boolean;
 	layout: LayoutClass;
-	onSend: (text: string) => Promise<unknown>;
+	onSend: (text: string, options?: { busyBehavior?: "steer" | "queue" }) => Promise<unknown>;
 	onStop: () => Promise<unknown>;
 	/** A settings bar sits right above: it draws the separator. */
 	attached?: boolean;
 	/** A harness's slash commands. A message "/<name> ..." runs one in the harness. */
 	commands?: readonly ChatHarnessCommand[];
+	/** Editing a sent message: the box starts with its text, and Send replaces it. */
+	editing?: { text: string } | null;
+	onCancelEdit?: () => void;
 }
 
 /**
  * The message box. Mount one per chat (use `key`). While the agent runs, a send steers the turn (the server
  * default) and the Stop button interrupts it.
  */
-export function Composer({ chatId, busy, layout, onSend, onStop, attached = false, commands }: Props) {
-	const [text, setText] = useState(() => getDraft(chatId));
+export function Composer({
+	chatId,
+	busy,
+	layout,
+	onSend,
+	onStop,
+	attached = false,
+	commands,
+	editing,
+	onCancelEdit,
+}: Props) {
+	// An edit starts with the message's text and does not touch the draft.
+	const [text, setText] = useState(() => (editing ? editing.text : getDraft(chatId)));
 	const [sending, setSending] = useState(false);
 	const [stopping, setStopping] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
 	const update = (value: string) => {
 		setText(value);
-		setDraft(chatId, value);
+		if (!editing) setDraft(chatId, value);
 	};
 
-	const send = async () => {
+	const send = async (busyBehavior?: "steer" | "queue") => {
 		const value = text.trim();
 		if (!value || sending) return;
 		setSending(true);
 		setError(null);
 		try {
-			await onSend(value);
+			await onSend(value, busyBehavior ? { busyBehavior } : undefined);
 			update("");
 			void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 		} catch (err) {
@@ -69,6 +92,14 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 	return (
 		<View style={[styles.root, layout === "regular" && styles.rootRegular, attached && styles.attached]}>
 			{error ? <Text style={styles.error}>{error}</Text> : null}
+			{editing ? (
+				<View style={styles.editBar}>
+					<Text style={styles.editText}>Editing your message. Later messages will be replaced.</Text>
+					<Pressable onPress={onCancelEdit} hitSlop={8} accessibilityRole="button">
+						<Text style={styles.editCancel}>Cancel</Text>
+					</Pressable>
+				</View>
+			) : null}
 			{suggestions.length > 0 ? (
 				<ScrollView style={styles.commands} keyboardShouldPersistTaps="always" nestedScrollEnabled>
 					{suggestions.map((c) => (
@@ -98,12 +129,12 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 					style={[styles.input, layout === "regular" && styles.inputRegular]}
 					value={text}
 					onChangeText={update}
-					placeholder={busy ? "Steer the agent…" : "Message"}
+					placeholder={editing ? "Edit your message" : busy ? "Steer the agent…" : "Message"}
 					placeholderTextColor={colors.tertiaryLabel}
 					multiline
 					accessibilityLabel="Message"
 				/>
-				{busy && !canSend ? (
+				{busy && !canSend && !editing ? (
 					<Pressable
 						onPress={stop}
 						disabled={stopping}
@@ -115,7 +146,23 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 					</Pressable>
 				) : (
 					<Pressable
-						onPress={send}
+						onPress={() => void send()}
+						onLongPress={
+							busy && !editing
+								? () =>
+										ActionSheetIOS.showActionSheetWithOptions(
+											{
+												options: ["Send during turn", "Send after turn", "Cancel"],
+												cancelButtonIndex: 2,
+												message: "During the turn, the agent reads it before its next step.",
+											},
+											(i) => {
+												if (i === 0) void send("steer");
+												if (i === 1) void send("queue");
+											},
+										)
+								: undefined
+						}
 						disabled={!canSend}
 						style={({ pressed }) => [
 							styles.button,
@@ -123,7 +170,8 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 							pressed && styles.pressed,
 						]}
 						accessibilityRole="button"
-						accessibilityLabel="Send"
+						accessibilityLabel={editing ? "Save the edit" : "Send"}
+						accessibilityHint={busy && !editing ? "Touch and hold to send after the turn instead" : undefined}
 					>
 						{sending ? (
 							<ActivityIndicator color="white" />
@@ -138,6 +186,9 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 }
 
 const styles = StyleSheet.create({
+	editBar: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs },
+	editText: { flex: 1, fontSize: 13, color: colors.secondaryLabel },
+	editCancel: { fontSize: 15, color: colors.tint },
 	root: {
 		paddingHorizontal: space.md,
 		paddingTop: space.sm,

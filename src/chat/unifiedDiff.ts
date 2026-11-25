@@ -70,13 +70,9 @@ export const parseUnifiedDiff = (text: string): DiffFile[] => {
 	return files.filter((f) => (seen.has(f.path) ? false : (seen.add(f.path), true)));
 };
 
-/** Added and removed lines in a diff (the web's countDiffLines). */
-export const countDiffLines = (text: string) => {
-	let additions = 0;
-	let deletions = 0;
-	for (const line of text.split("\n")) {
-		if (line.startsWith("+") && !line.startsWith("+++")) additions++;
-		else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
-	}
-	return { additions, deletions };
-};
+/** Added and removed lines in a diff, counted inside hunks only. */
+export const countDiffLines = (text: string) =>
+	parseUnifiedDiff(text).reduce(
+		(sum, f) => ({ additions: sum.additions + f.additions, deletions: sum.deletions + f.deletions }),
+		{ additions: 0, deletions: 0 },
+	);

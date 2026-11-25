@@ -1,6 +1,7 @@
-import { type ComponentRef, useRef } from "react";
+import { type ComponentRef, useRef, useState } from "react";
 import {
 	ActionSheetIOS,
+	Alert,
 	ActivityIndicator,
 	findNodeHandle,
 	Pressable,
@@ -74,13 +75,52 @@ function OptionPill({
 	);
 }
 
+/** "Plan first": the built-in agent writes a plan before it changes code, as on the web. */
+function PlanPill({ planMode }: { planMode: { on: boolean; set: (on: boolean) => Promise<void> } }) {
+	const [busy, setBusy] = useState(false);
+	const toggle = async () => {
+		setBusy(true);
+		try {
+			await planMode.set(!planMode.on);
+		} catch (err) {
+			Alert.alert("Plan mode did not change", err instanceof Error ? err.message : "Try again.");
+		} finally {
+			setBusy(false);
+		}
+	};
+	return (
+		<Pressable
+			onPress={() => void toggle()}
+			disabled={busy}
+			style={({ pressed }) => [styles.pill, planMode.on && styles.pillOn, pressed && styles.pressed]}
+			accessibilityRole="switch"
+			accessibilityState={{ checked: planMode.on }}
+			accessibilityLabel="Plan first"
+			accessibilityHint="The agent writes a plan before it changes code"
+		>
+			<Text style={styles.pillLabel}>Plan</Text>
+			<Text style={styles.pillValue}>{planMode.on ? "First" : "Off"}</Text>
+			{busy ? <ActivityIndicator size="small" /> : null}
+		</Pressable>
+	);
+}
+
 /**
  * The chat's settings above the message box. For the built-in agent: the
  * model and reasoning effort, which go with the next message. For a
  * harness: its config options, such as its model or mode (they apply at
  * once, also during a turn).
  */
-export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; layout: LayoutClass }) {
+export function ChatSettingsBar({
+	settings,
+	layout,
+	planMode,
+}: {
+	settings: ChatSettings;
+	layout: LayoutClass;
+	/** The built-in agent's plan mode, when the user can change it. */
+	planMode?: { on: boolean; set: (on: boolean) => Promise<void> };
+}) {
 	if (settings.kind === "none") return null;
 	const wrap = (children: React.ReactNode) => (
 		<View style={[styles.root, layout === "regular" && styles.rootRegular]}>
@@ -144,6 +184,7 @@ export function ChatSettingsBar({ settings, layout }: { settings: ChatSettings; 
 					onSelect={settings.setEffort}
 				/>
 			) : null}
+			{planMode ? <PlanPill planMode={planMode} /> : null}
 		</>,
 	);
 }

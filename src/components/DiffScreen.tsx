@@ -1,16 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { getChat } from "@/api/chats";
+import { getWorkspace } from "@/api/workspaces";
 import { useClient } from "@/auth/session";
 import { type DiffFile, parseUnifiedDiff } from "@/chat/unifiedDiff";
 import { useRemoteDiff, useWorkingChanges } from "@/chat/useChatDiff";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, fonts, space } from "@/theme";
+import { workspaceAgents } from "@/workspace/model";
 
 /** Lines per file before "Show all"; very large diffs stay readable on a phone. */
 const MAX_LINES = 400;
@@ -96,7 +98,9 @@ function FileDiff({ file }: { file: DiffFile }) {
 	);
 }
 
-function FileList({ files, empty }: { files: DiffFile[]; empty: string }) {
+function FileList({ diff, empty }: { diff: string; empty: string }) {
+	// Parsed once per diff text: repository updates arrive often.
+	const files = useMemo(() => parseUnifiedDiff(diff), [diff]);
 	if (files.length === 0) return <Text style={styles.empty}>{empty}</Text>;
 	const additions = files.reduce((n, f) => n + f.additions, 0);
 	const deletions = files.reduce((n, f) => n + f.deletions, 0);
@@ -120,13 +124,25 @@ export function DiffScreen({ chatId }: { chatId: string }) {
 	const client = useClient();
 	const layout = useLayoutClass();
 	const chat = useQuery({ queryKey: ["chat", chatId], queryFn: ({ signal }) => getChat(client, chatId, signal) });
-	const hasRemote = !!chat.data?.diff_status?.url || !!chat.data?.diff_status?.git_branch;
-	const hasWorkspace = !!chat.data?.workspace_id;
-	const [tab, setTab] = useState<Tab | null>(null);
-	const shown: Tab = tab ?? (hasRemote ? "pr" : "working");
-	const remote = useRemoteDiff(chatId, shown === "pr" && hasRemote);
-	const working = useWorkingChanges(chatId, shown === "working" && hasWorkspace);
 	const pr = chat.data?.diff_status;
+	const hasRemote = !!pr?.url || !!pr?.git_branch;
+	const hasWorkspace = !!chat.data?.workspace_id;
+	// The stream needs a connected agent (the server refuses it otherwise), as on the web.
+	const workspace = useQuery({
+		queryKey: ["workspace", chat.data?.workspace_id],
+		queryFn: ({ signal }) => getWorkspace(client, chat.data!.workspace_id!, signal),
+		enabled: hasWorkspace,
+	});
+	const agent = workspace.data
+		? (workspaceAgents(workspace.data).find((a) => a.id === chat.data?.agent_id) ?? workspaceAgents(workspace.data)[0])
+		: undefined;
+	const agentConnected = agent?.status === "connected";
+	// The web opens the local changes when the remote diff has none.
+	const remoteHasChanges = !!pr && (pr.additions > 0 || pr.deletions > 0 || pr.changed_files > 0);
+	const [tab, setTab] = useState<Tab | null>(null);
+	const shown: Tab = tab ?? (hasRemote && (remoteHasChanges || !hasWorkspace) ? "pr" : hasWorkspace ? "working" : "pr");
+	const remote = useRemoteDiff(chatId, shown === "pr" && hasRemote);
+	const working = useWorkingChanges(chatId, shown === "working" && hasWorkspace && agentConnected);
 
 	return (
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
@@ -195,17 +211,20 @@ export function DiffScreen({ chatId }: { chatId: string }) {
 							<Text style={styles.error}>{remote.error instanceof Error ? remote.error.message : "The diff did not load."}</Text>
 						) : null}
 						{remote.data ? (
-							<FileList files={parseUnifiedDiff(remote.data.diff ?? "")} empty="No file changes." />
+							<FileList diff={remote.data.diff ?? ""} empty="No file changes." />
 						) : null}
 					</>
 				) : null}
 				{shown === "working" && hasWorkspace ? (
 					<>
+						{workspace.data && !agentConnected ? (
+							<Text style={styles.empty}>The workspace agent is not connected. Start the workspace to see its working changes.</Text>
+						) : null}
 						{working.error ? <Text style={styles.error}>{working.error}</Text> : null}
-						{working.status !== "open" && working.repos.length === 0 && !working.error ? (
+						{agentConnected && working.status !== "open" && working.repos.length === 0 && !working.error ? (
 							<Text style={styles.meta}>Connecting to the workspace…</Text>
 						) : null}
-						{working.status === "open" && working.repos.length === 0 && !working.error ? (
+						{agentConnected && working.status === "open" && working.repos.length === 0 && !working.error ? (
 							<Text style={styles.empty}>No working changes.</Text>
 						) : null}
 						{working.repos.map((repo) => (
@@ -213,7 +232,7 @@ export function DiffScreen({ chatId }: { chatId: string }) {
 								<Text style={styles.repoTitle}>
 									{repo.repo_root.split("/").pop()} <Text style={styles.meta}>· {repo.branch}</Text>
 								</Text>
-								<FileList files={parseUnifiedDiff(repo.unified_diff ?? "")} empty="No file changes." />
+								<FileList diff={repo.unified_diff ?? ""} empty="No file changes." />
 							</View>
 						))}
 					</>

@@ -89,6 +89,8 @@ export class CoderClient {
 			 * as workspace builds: the state can change during the refresh.
 			 */
 			replayAfterRefresh?: boolean;
+			/** Return the body as text, not parsed JSON (for example a stored file). */
+			text?: boolean;
 		} = {},
 	): Promise<T> {
 		const send = async (token: string) =>
@@ -123,6 +125,7 @@ export class CoderClient {
 			return undefined as T;
 		}
 		const text = await res.text();
+		if (options.text) return text as T;
 		return (text ? JSON.parse(text) : undefined) as T;
 	}
 
