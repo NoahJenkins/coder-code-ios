@@ -11,6 +11,7 @@ import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 
 import { ApiError, type CoderClient } from "@/api/client";
+import { IN_EXPO_GO } from "@/expoGo";
 
 const DEVICE_KEY = "coder.push.device.v1";
 /** The saved registration's generation (servers that report one). */
@@ -252,6 +253,8 @@ const registerOnce = async (
 ): Promise<PushRegistration> => {
 	// An ended session must not even show the permission prompt.
 	if (cancelled()) return { status: "unavailable" };
+	// Expo Go's push token is Expo Go's, not this app's.
+	if (IN_EXPO_GO) return { status: "unsupported" };
 	let permission = await Notifications.getPermissionsAsync();
 	if (permission.status !== "granted" && permission.canAskAgain) {
 		if (cancelled()) return { status: "unavailable" };

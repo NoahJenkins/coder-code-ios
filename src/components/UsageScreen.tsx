@@ -11,6 +11,8 @@ import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { useLayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
 
+import { BackButton } from "./BackButton";
+
 const rateLimitsKey = ["harness-rate-limits"] as const;
 
 const time = (d: Date | string) =>
@@ -171,6 +173,7 @@ export function UsageScreen() {
 	return (
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
 			<View style={[styles.header, layout === "regular" && styles.headerRegular]}>
+				<BackButton />
 				<View style={styles.headerText}>
 					<Text style={styles.title} accessibilityRole="header">
 						Usage

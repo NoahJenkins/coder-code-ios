@@ -22,6 +22,7 @@ import { type LayoutClass, useLayoutClass } from "@/layout/useLayoutClass";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
+import { BackButton } from "./BackButton";
 import { BlockView } from "./Blocks";
 import { ChatErrorCallout } from "./ChatErrorCallout";
 import { ChatSettingsBar } from "./ChatSettingsBar";
@@ -116,6 +117,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 		<ColumnSafeArea edges={["top", "left", "right", "bottom"]} style={styles.root}>
 			<KeyboardAvoidingView behavior="padding" style={styles.flex} keyboardVerticalOffset={0}>
 				<View style={[styles.header, layout === "regular" && styles.headerRegular]}>
+					<BackButton />
 					<View style={styles.headerText}>
 						<Text style={styles.title} numberOfLines={1} accessibilityRole="header">
 							{chat?.title || "Chat"}

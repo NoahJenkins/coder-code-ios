@@ -37,6 +37,12 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "600eb71b-eee2-4c20-9336-19c999588b06"
+      }
+    },
+    "owner": "geekyvoices"
   }
 }

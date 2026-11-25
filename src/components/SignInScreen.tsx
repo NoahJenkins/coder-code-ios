@@ -13,6 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 
 import { ApiError } from "@/api/client";
 import { useSession } from "@/auth/session";
+import { IN_EXPO_GO } from "@/expoGo";
 import { colors, space } from "@/theme";
 
 /** Shown instead of the app while signed out. */
@@ -20,7 +21,8 @@ export function SignInScreen() {
 	const { signInWithOAuth, signInWithToken } = useSession();
 	const [url, setURL] = useState("");
 	const [token, setToken] = useState("");
-	const [useToken, setUseToken] = useState(false);
+	// Expo Go cannot get the codercode:// sign-in redirect: token only.
+	const [useToken, setUseToken] = useState(IN_EXPO_GO);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
 
@@ -124,18 +126,20 @@ export function SignInScreen() {
 							)}
 						</Pressable>
 
-						<Pressable
-							onPress={() => {
-								setUseToken((v) => !v);
-								setError(null);
-							}}
-							style={styles.link}
-							accessibilityRole="button"
-						>
-							<Text style={styles.linkText}>
-								{useToken ? "Sign in with the browser instead" : "Use a session token instead"}
-							</Text>
-						</Pressable>
+						{IN_EXPO_GO ? null : (
+							<Pressable
+								onPress={() => {
+									setUseToken((v) => !v);
+									setError(null);
+								}}
+								style={styles.link}
+								accessibilityRole="button"
+							>
+								<Text style={styles.linkText}>
+									{useToken ? "Sign in with the browser instead" : "Use a session token instead"}
+								</Text>
+							</Pressable>
+						)}
 					</View>
 				</ScrollView>
 			</KeyboardAvoidingView>

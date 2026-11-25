@@ -3,6 +3,8 @@ import { type StyleProp, StyleSheet, View, type ViewStyle } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { SafeAreaView as ColumnSafeAreaView } from "react-native-screens/experimental";
 
+import { IN_EXPO_GO } from "@/expoGo";
+
 import { useLayoutClass } from "./useLayoutClass";
 
 type Edge = "top" | "right" | "bottom" | "left";
@@ -18,6 +20,9 @@ type Edge = "top" | "right" | "bottom" | "left";
  *   pushed column reports no inset for the camera strip. The window insets
  *   are correct there.
  *
+ * - Expo Go: it has no column safe area view (and no split view), so the
+ *   window insets are used, as in the one-column layout.
+ *
  * The component tree is the same in both layouts; only props change. A fold
  * therefore does not remount the column, so its state (a half-filled form, a
  * scroll position) survives.
@@ -31,7 +36,7 @@ export function ColumnSafeArea({
 	style?: StyleProp<ViewStyle>;
 	children: ReactNode;
 }) {
-	const compact = useLayoutClass() === "compact";
+	const compact = useLayoutClass() === "compact" || IN_EXPO_GO;
 	const insets = useSafeAreaInsets();
 	const columnEdges = compact
 		? {}
@@ -50,9 +55,13 @@ export function ColumnSafeArea({
 	const { backgroundColor, flex, ...layout } = StyleSheet.flatten(style) ?? {};
 	return (
 		<View style={{ flex: flex ?? 1, backgroundColor }}>
-			<ColumnSafeAreaView edges={columnEdges} style={styles.fill}>
+			{IN_EXPO_GO ? (
 				<View style={[styles.fill, layout, windowPadding]}>{children}</View>
-			</ColumnSafeAreaView>
+			) : (
+				<ColumnSafeAreaView edges={columnEdges} style={styles.fill}>
+					<View style={[styles.fill, layout, windowPadding]}>{children}</View>
+				</ColumnSafeAreaView>
+			)}
 		</View>
 	);
 }
