@@ -74,6 +74,11 @@ function StackLayout() {
 	const { inspectorOpen, setInspectorOpen } = useSplit();
 	const onChat = usePathname().startsWith("/chats/");
 	usePushNotifications();
+	// A sheet hidden by a move away from the chat must not open again over
+	// the next chat.
+	useEffect(() => {
+		if (!onChat) setInspectorOpen(false);
+	}, [onChat, setInspectorOpen]);
 	return (
 		<>
 			<Stack screenOptions={{ headerShown: false }} />

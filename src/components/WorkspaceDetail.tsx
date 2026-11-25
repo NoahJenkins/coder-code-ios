@@ -17,6 +17,7 @@ import { useClient, useSession } from "@/auth/session";
 import { chatsQueryOptions } from "@/chat/useChats";
 import { useLayoutClass } from "@/layout/useLayoutClass";
 import { useSplit } from "@/layout/split";
+import { IN_EXPO_GO } from "@/expoGo";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, fonts, space } from "@/theme";
 import {
@@ -169,10 +170,21 @@ export function WorkspaceDetail({ workspaceId }: { workspaceId: string }) {
 	);
 
 	if (!workspace) {
-		return (
+		const body = (
 			<View style={styles.center}>
 				{error ? <Text style={styles.errorText}>{(error as Error).message}</Text> : <ActivityIndicator />}
 			</View>
+		);
+		// The Expo Go stack has no system back button.
+		return IN_EXPO_GO ? (
+			<ColumnSafeArea edges={["top", "left", "right"]} style={styles.root}>
+				<View style={styles.backBar}>
+					<BackButton />
+				</View>
+				{body}
+			</ColumnSafeArea>
+		) : (
+			body
 		);
 	}
 
@@ -392,6 +404,7 @@ const styles = StyleSheet.create({
 	flex: { flex: 1, gap: 2 },
 	content: { padding: space.lg, gap: space.lg, paddingBottom: space.xl * 2 },
 	contentRegular: { paddingHorizontal: space.xl, width: "100%", maxWidth: 760, alignSelf: "center" },
+	backBar: { paddingHorizontal: space.lg },
 	center: { flex: 1, alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.xl },
 	header: { gap: 4 },
 	title: { fontSize: 28, fontWeight: "700", color: colors.label },

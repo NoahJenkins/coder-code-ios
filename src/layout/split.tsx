@@ -1,5 +1,7 @@
 import { router } from "expo-router";
 import type { SplitHostCommands } from "react-native-screens/experimental";
+
+import { IN_EXPO_GO } from "@/expoGo";
 import {
 	createContext,
 	type ReactNode,
@@ -58,7 +60,10 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 	}, []);
 
 	const showList = useCallback(() => {
-		router.navigate("/");
+		// In the Expo Go stack, go back to the list (or replace the screen
+		// with it), so a back swipe cannot return to a deleted workspace.
+		if (IN_EXPO_GO) router.dismissTo("/");
+		else router.navigate("/");
 		ref.current?.show("primary");
 	}, []);
 
