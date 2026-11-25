@@ -88,7 +88,7 @@ function PersonalInstructions() {
 			<View style={styles.prompt}>
 				<SettingsField
 					label="Instructions"
-					placeholder="Additional behavior, style, and tone preferences"
+					placeholder="Behavior, style, and tone"
 					value={value}
 					onChangeText={setDraft}
 					editable={!prompt.isLoading}
