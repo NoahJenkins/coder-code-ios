@@ -67,6 +67,7 @@ export function ChatFilterSheet({
 						key={c.label}
 						label={c.label}
 						onPress={() => set({ statuses: toggle(filters.statuses, c.statuses) })}
+						selected={c.statuses.every((s) => filters.statuses.includes(s))}
 						last={i === STATUS_CHOICES.length - 1}
 					>
 						<Check on={c.statuses.every((s) => filters.statuses.includes(s))} />
@@ -79,6 +80,7 @@ export function ChatFilterSheet({
 						key={c.value}
 						label={c.label}
 						onPress={() => set({ prStatuses: toggle<PrStatus>(filters.prStatuses, [c.value]) })}
+						selected={filters.prStatuses.includes(c.value)}
 						last={i === PR_CHOICES.length - 1}
 					>
 						<Check on={filters.prStatuses.includes(c.value)} />
@@ -91,6 +93,7 @@ export function ChatFilterSheet({
 						key={c.value}
 						label={c.label}
 						onPress={() => set({ sources: toggle<ChatSource>(filters.sources, [c.value]) })}
+						selected={filters.sources.includes(c.value)}
 						last={i === SOURCES.length - 1}
 					>
 						<Check on={filters.sources.includes(c.value)} />

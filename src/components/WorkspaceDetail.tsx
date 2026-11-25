@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	Alert,
@@ -29,8 +29,11 @@ import {
 	workspaceAbilities,
 	workspaceAgents,
 	workspaceStatus,
+	agentLogsStartOpen,
+	deadlineInfo,
+	logLineText,
 } from "@/workspace/model";
-import { useBuildLogs, useWorkspace, useWorkspaceActions } from "@/workspace/useWorkspaces";
+import { useAgentLogs, useBuildLogs, useDeadline, useWorkspace, useWorkspaceActions } from "@/workspace/useWorkspaces";
 
 import { BackButton } from "./BackButton";
 import { relativeTime } from "./ChatList";
@@ -72,6 +75,101 @@ function LinkRow({ label, detail, onPress }: { label: string; detail?: string; o
 	);
 }
 
+/** The time now, every 30 seconds. */
+const useMinuteClock = () => {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 30_000);
+		return () => clearInterval(timer);
+	}, []);
+	return now;
+};
+
+/** The auto-stop time with the web's -1 hour and +1 hour buttons. */
+function DeadlineRow({ workspace }: { workspace: Workspace }) {
+	const now = useMinuteClock();
+	const { shift, error } = useDeadline(workspace);
+	const info = deadlineInfo(workspace, now);
+	if (!info) return null;
+	return (
+		<View style={styles.deadline}>
+			<Text
+				style={[styles.meta, info.danger && { color: colors.danger }]}
+				accessibilityLabel={`${info.text}. ${workspace.latest_build.deadline ? new Date(workspace.latest_build.deadline).toLocaleString() : ""}`}
+			>
+				{info.text}
+			</Text>
+			<Pressable
+				onPress={() => shift(-1)}
+				disabled={!info.canShorten}
+				style={({ pressed }) => [styles.stepButton, !info.canShorten && styles.disabled, pressed && styles.pressed]}
+				accessibilityRole="button"
+				accessibilityLabel="Subtract 1 hour from the stop time"
+				hitSlop={6}
+			>
+				<Text style={styles.stepText}>−1h</Text>
+			</Pressable>
+			<Pressable
+				onPress={() => shift(1)}
+				disabled={!info.canExtend}
+				style={({ pressed }) => [styles.stepButton, !info.canExtend && styles.disabled, pressed && styles.pressed]}
+				accessibilityRole="button"
+				accessibilityLabel="Add 1 hour to the stop time"
+				hitSlop={6}
+			>
+				<Text style={styles.stepText}>+1h</Text>
+			</Pressable>
+			{error ? <Text style={[styles.meta, { color: colors.danger }]}>{error}</Text> : null}
+		</View>
+	);
+}
+
+/** An agent's startup logs, as the web shows them. */
+function AgentLogs({ agent, inLatestBuild }: { agent: WorkspaceAgent; inLatestBuild: boolean }) {
+	const logs = useAgentLogs(agent.id, true, inLatestBuild);
+	const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+	const sources = new Map((agent.log_sources ?? []).map((s) => [s.id, s.display_name]));
+	const shown = logs.slice(-MAX_LOG_LINES);
+	return (
+		<ScrollView
+			ref={scrollRef}
+			style={styles.logs}
+			contentContainerStyle={styles.logsContent}
+			nestedScrollEnabled
+			onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: false })}
+			accessibilityLabel={`Startup logs of ${agent.name}`}
+		>
+			{agent.logs_overflowed ? (
+				<Text style={styles.logMeta}>
+					The logs are larger than 1 MB, so they stop here. The rest is in /tmp/coder-startup-script.log in the workspace.
+				</Text>
+			) : null}
+			{logs.length > shown.length ? (
+				<Text style={styles.logMeta}>Showing the last {MAX_LOG_LINES} of {logs.length} lines.</Text>
+			) : null}
+			{shown.map((log, i) => {
+				const source = sources.get(log.source_id) ?? "Logs";
+				const first = i === 0 || shown[i - 1].source_id !== log.source_id;
+				return (
+					<Text
+						key={log.id}
+						selectable
+						style={[
+							styles.logLine,
+							log.level === "error" && { color: colors.danger },
+							log.level === "warn" && { color: colors.warning },
+						]}
+					>
+						{first ? `[${source}] ` : ""}
+						{logLineText(log.output)}
+					</Text>
+				);
+			})}
+			{logs.length === 0 ? <Text style={styles.logMeta}>No logs yet.</Text> : null}
+		</ScrollView>
+	);
+}
+
 function AgentApps({ workspace, agent, appHost }: { workspace: Workspace; agent: WorkspaceAgent; appHost: string }) {
 	const { state } = useSession();
 	const baseURL = state.status === "signedIn" ? state.baseURL : "";
@@ -80,6 +178,9 @@ function AgentApps({ workspace, agent, appHost }: { workspace: Workspace; agent:
 	const apps = agent.apps.filter((a) => !a.hidden);
 	const hasTerminal = agent.display_apps.includes("web_terminal");
 	const open = (url: string) => void Linking.openURL(url);
+	// Opens by itself while the agent has a problem, until the user chooses.
+	const [choice, setLogsOpen] = useState<boolean | null>(null);
+	const logsOpen = choice ?? agentLogsStartOpen(agent);
 
 	return (
 		<View style={styles.agent}>
@@ -113,6 +214,21 @@ function AgentApps({ workspace, agent, appHost }: { workspace: Workspace; agent:
 				);
 			})}
 			{!hasTerminal && apps.length === 0 ? <Text style={styles.hint}>This agent has no apps.</Text> : null}
+			{agent.logs_length > 0 || logsOpen ? (
+				<Pressable
+					onPress={() => setLogsOpen(!logsOpen)}
+					style={({ pressed }) => [styles.linkRow, pressed && styles.pressed]}
+					accessibilityRole="button"
+					accessibilityState={{ expanded: logsOpen }}
+				>
+					<View style={styles.flex}>
+						<Text style={styles.linkRowLabel}>Startup logs</Text>
+						<Text style={styles.linkRowDetail}>{agent.logs_length} lines</Text>
+					</View>
+					<Text style={styles.chevron}>{logsOpen ? "▾" : "▸"}</Text>
+				</Pressable>
+			) : null}
+			{logsOpen ? <AgentLogs agent={agent} inLatestBuild={workspace.latest_build.status !== "deleted"} /> : null}
 		</View>
 	);
 }
@@ -252,6 +368,7 @@ export function WorkspaceDetail({ workspaceId }: { workspaceId: string }) {
 						{workspace.outdated ? <Text style={styles.meta}>Update available</Text> : null}
 						{socketStatus !== "open" ? <Text style={styles.meta}>Reconnecting…</Text> : null}
 					</View>
+					<DeadlineRow workspace={workspace} />
 				</View>
 
 				{abilities.actions.length > 0 || abilities.canCancel ? (
@@ -400,6 +517,18 @@ export function WorkspaceDetail({ workspaceId }: { workspaceId: string }) {
 }
 
 const styles = StyleSheet.create({
+	deadline: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm },
+	stepButton: {
+		minWidth: 44,
+		minHeight: 32,
+		paddingHorizontal: space.sm,
+		borderRadius: 8,
+		alignItems: "center",
+		justifyContent: "center",
+		backgroundColor: colors.secondaryBackground,
+	},
+	stepText: { fontSize: 14, fontWeight: "600", color: colors.tint, fontVariant: ["tabular-nums"] },
+	disabled: { opacity: 0.4 },
 	root: { flex: 1, backgroundColor: colors.groupedBackground },
 	flex: { flex: 1, gap: 2 },
 	content: { padding: space.lg, gap: space.lg, paddingBottom: space.xl * 2 },

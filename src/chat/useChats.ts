@@ -7,7 +7,14 @@ import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
 import type { Chat, ChatWatchEvent } from "@/api/typesGenerated";
 import { useClient } from "@/auth/session";
 
-import { applyWatchEvent, CHAT_PAGE_SIZE, type ChatFilters, chatListQuery, sortChats } from "./chatList";
+import {
+	applyWatchEvent,
+	CHAT_PAGE_SIZE,
+	type ChatFilters,
+	chatListQuery,
+	DEFAULT_FILTERS,
+	sortChats,
+} from "./chatList";
 
 export { applyWatchEvent } from "./chatList";
 
@@ -26,10 +33,20 @@ type Pages = InfiniteData<Chat[], number>;
 const isPages = (data: unknown): data is Pages =>
 	!!data && typeof data === "object" && Array.isArray((data as Pages).pages);
 
-/** Applies a watch event to every cached chat list, whatever its shape. */
+/**
+ * Applies a watch event to every cached chat list, whatever its shape. A
+ * list with filters or search is read again instead: only the server knows
+ * whether the changed chat still matches it.
+ */
 const applyToCaches = (queryClient: ReturnType<typeof useQueryClient>, event: ChatWatchEvent) => {
 	for (const [key, data] of queryClient.getQueriesData<Chat[] | Pages>({ queryKey: chatsQueryKey })) {
-		const archivedView = JSON.stringify(key).includes("archived:true");
+		// Paged keys: [...chatsQueryKey, "paged", { archived, filtered }, q].
+		const view = key[3] as { archived?: boolean; filtered?: boolean } | undefined;
+		if (view?.filtered) {
+			void queryClient.invalidateQueries({ queryKey: key, exact: true });
+			continue;
+		}
+		const archivedView = !!view?.archived;
 		if (Array.isArray(data)) {
 			queryClient.setQueryData(key, applyWatchEvent(data, event, archivedView));
 		} else if (isPages(data)) {
@@ -57,7 +74,12 @@ export const useChatList = (filters: ChatFilters, search: string) => {
 	const q = chatListQuery(filters, search);
 
 	const query = useInfiniteQuery({
-		queryKey: [...chatsQueryKey, "paged", q],
+		queryKey: [
+			...chatsQueryKey,
+			"paged",
+			{ archived: filters.archived, filtered: q !== chatListQuery({ ...DEFAULT_FILTERS, archived: filters.archived }, "") },
+			q,
+		],
 		initialPageParam: 0,
 		queryFn: ({ pageParam, signal }) => listChats(client, { q, limit: CHAT_PAGE_SIZE, offset: pageParam }, signal),
 		getNextPageParam: (last, all) =>

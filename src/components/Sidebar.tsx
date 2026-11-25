@@ -7,6 +7,8 @@ import { activeFilterCount, type ChatFilters, DEFAULT_FILTERS } from "@/chat/cha
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { type Section, useSplit } from "@/layout/split";
 import { cancelPushRegistration, unregisterPush } from "@/push/push";
+import { badgeText } from "@/notifications/inboxLogic";
+import { useInbox } from "@/notifications/useInbox";
 import { colors, space } from "@/theme";
 
 import { ChatFilterSheet } from "./ChatFilterSheet";
@@ -43,7 +45,8 @@ function SegmentedControl({ value, onChange }: { value: Section; onChange: (s: S
 
 /** The first column: chats or workspaces, with search and a New button. */
 export function Sidebar() {
-	const { section, setSection, openUsage, openSettings } = useSplit();
+	const { section, setSection, openUsage, openSettings, openInbox } = useSplit();
+	const unread = useInbox().query.data?.unread ?? 0;
 	const { state, signOut } = useSession();
 	const client = useClient();
 	// One search text per section, so switching does not lose it.
@@ -131,6 +134,21 @@ export function Sidebar() {
 					<SymbolView name="gauge.with.dots.needle.33percent" size={20} tintColor={colors.tint} />
 				</Pressable>
 				<Pressable
+					onPress={openInbox}
+					accessibilityRole="button"
+					accessibilityLabel={unread > 0 ? `Inbox, ${unread} unread` : "Inbox"}
+					hitSlop={10}
+				>
+					<View>
+						<SymbolView name="bell" size={20} tintColor={colors.tint} />
+						{unread > 0 ? (
+							<View style={styles.badge}>
+								<Text style={styles.badgeText}>{badgeText(unread)}</Text>
+							</View>
+						) : null}
+					</View>
+				</Pressable>
+				<Pressable
 					onPress={openSettings}
 					accessibilityRole="button"
 					accessibilityLabel="Settings"
@@ -162,6 +180,20 @@ const styles = StyleSheet.create({
 	searchField: { flex: 1 },
 	filterButton: { minWidth: 36, minHeight: 36, alignItems: "center", justifyContent: "center" },
 	filterNote: { fontSize: 13, fontWeight: "600", color: colors.secondaryLabel },
+
+	badge: {
+		position: "absolute",
+		top: -6,
+		right: -10,
+		minWidth: 18,
+		height: 18,
+		paddingHorizontal: 4,
+		borderRadius: 9,
+		alignItems: "center",
+		justifyContent: "center",
+		backgroundColor: colors.danger,
+	},
+	badgeText: { color: "white", fontSize: 11, fontWeight: "700" },
 	root: { flex: 1, backgroundColor: colors.background },
 	header: { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm, gap: space.sm },
 	titleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

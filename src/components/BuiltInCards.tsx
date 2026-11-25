@@ -33,22 +33,57 @@ export function AskUserQuestionCard({ block }: { block: ToolBlock }) {
 	const questions = parseAskQuestions(block.args, block.result);
 	const answered = ctx?.askAnswers.get(block.id);
 	const canAnswer =
-		!!ctx?.canAnswer && ctx.idle && block.result !== undefined && ctx.latestAskId === block.id && answered === undefined;
+		!!ctx?.canAnswer &&
+		ctx.idle &&
+		block.result !== undefined &&
+		!block.isError &&
+		ctx.latestAskId === block.id &&
+		answered === undefined;
+	if (block.isError) {
+		return (
+			<View style={styles.card}>
+				<Text style={styles.title}>The question from the agent failed</Text>
+				<Text style={styles.error}>The question could not be shown.</Text>
+			</View>
+		);
+	}
+	if (questions.length === 0) {
+		return (
+			<View style={styles.card}>
+				<Text style={styles.title}>The agent asked a question</Text>
+				<Text style={styles.muted}>{block.result === undefined ? "Loading the question…" : "The question could not be read."}</Text>
+			</View>
+		);
+	}
+	// A new key when the questions change, so the answers always match them.
+	return (
+		<AskForm
+			key={JSON.stringify(questions)}
+			questions={questions}
+			canAnswer={canAnswer}
+			answered={answered}
+			send={ctx?.send}
+		/>
+	);
+}
+
+function AskForm({
+	questions,
+	canAnswer,
+	answered,
+	send: sendMessage,
+}: {
+	questions: ReturnType<typeof parseAskQuestions>;
+	canAnswer: boolean;
+	answered: string | undefined;
+	send?: (text: string) => Promise<unknown>;
+}) {
 	const [step, setStep] = useState(0);
 	const [answers, setAnswers] = useState<AskAnswer[]>(() =>
 		questions.map((q) => (q.options[0] ? { kind: "option", label: q.options[0].label } : { kind: "other", text: "" })),
 	);
 	const [sending, setSending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
-
-	if (questions.length === 0) {
-		return (
-			<View style={styles.card}>
-				<Text style={styles.title}>The agent asked a question</Text>
-				<Text style={styles.muted}>The question could not be read.</Text>
-			</View>
-		);
-	}
 
 	const q = questions[step];
 	const answer = answers[step];
@@ -57,11 +92,11 @@ export function AskUserQuestionCard({ block }: { block: ToolBlock }) {
 	const last = step === questions.length - 1;
 
 	const submit = async () => {
-		if (!ctx?.send) return;
+		if (!sendMessage) return;
 		setSending(true);
 		setError(null);
 		try {
-			await ctx.send(askAnswerMessage(questions, answers));
+			await sendMessage(askAnswerMessage(questions, answers));
 			void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 		} catch (err) {
 			setError(errorText(err, "The answer was not sent."));

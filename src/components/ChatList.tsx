@@ -1,6 +1,6 @@
 import { useGlobalSearchParams, usePathname } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	FlatList,
@@ -138,9 +138,14 @@ export function ChatListBody({ search, filters }: { search: string; filters: Cha
 	const pathname = usePathname();
 	const params = useGlobalSearchParams<{ id?: string }>();
 	const selectedId = pathname.startsWith("/chats/") ? params.id : undefined;
+	// The open chat now, not when the menu opened: the user can switch meanwhile.
+	const openIdRef = useRef(selectedId);
+	useEffect(() => {
+		openIdRef.current = selectedId;
+	}, [selectedId]);
 	const { showMenu } = useChatActions((chat) => {
-		// An archived chat leaves the list: close it when it is open.
-		if (chat.id === selectedId && !filters.archived) showList();
+		// An archived chat leaves the list: close it when it is still open.
+		if (chat.id === openIdRef.current && !filters.archived) showList();
 	});
 	const chats = useMemo(() => {
 		// The web also hides read chats at once in the unread view.
