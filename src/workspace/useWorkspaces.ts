@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, type CoderClient, SessionEndedError } from "@/api/client";
 import { openReconnectingSocket, type SocketStatus } from "@/api/socket";
 import type {
+	WorkspaceAgentLog,
 	ProvisionerJobLog,
 	ServerSentEvent,
 	TemplateVersionParameter,
@@ -17,6 +18,7 @@ import {
 	cancelWorkspaceBuild,
 	createWorkspaceBuild,
 	evaluateDynamicParameters,
+	extendWorkspace,
 	getBuildLogs,
 	getBuildParameters,
 	getRichParameters,
@@ -921,4 +923,92 @@ export const useWorkspaceActions = () => {
 		parameterRequest,
 		dismissParameters: () => setParameterRequest(null),
 	};
+};
+
+/**
+ * The startup logs of an agent, streamed while `enabled`. Each socket frame
+ * is a batch of lines; the first is the backlog. The server ends the stream
+ * when the agent leaves the latest build.
+ */
+export const useAgentLogs = (agentId: string, enabled: boolean, inLatestBuild: boolean) => {
+	const client = useClient();
+	const [logs, setLogs] = useState<WorkspaceAgentLog[]>([]);
+	const lastId = useRef(0);
+	const liveRef = useRef(inLatestBuild);
+	useEffect(() => {
+		liveRef.current = inLatestBuild;
+	}, [inLatestBuild]);
+
+	useEffect(() => {
+		if (!enabled) return;
+		return openReconnectingSocket<WorkspaceAgentLog[]>({
+			client,
+			url: () =>
+				client.webSocketURL(`/api/v2/workspaceagents/${encodeURIComponent(agentId)}/logs`, {
+					follow: true,
+					after: lastId.current || 0,
+					// Safari (and so iOS) has a bug with compressed large frames.
+					no_compression: true,
+				}),
+			onMessage: (batch) => {
+				const fresh = (batch ?? []).filter((l) => l.id > lastId.current);
+				if (fresh.length === 0) return;
+				lastId.current = fresh[fresh.length - 1].id;
+				setLogs((prev) => [...prev, ...fresh]);
+			},
+			shouldReconnect: () => liveRef.current,
+		});
+	}, [client, agentId, enabled]);
+
+	return logs;
+};
+
+/**
+ * Moves the auto-stop time by whole hours, as the web's ±1 hour buttons
+ * do: the screen changes at once, and one request goes out 500 ms after
+ * the last tap. On an error the last time that the server accepted comes back.
+ */
+export const useDeadline = (workspace: Workspace | undefined) => {
+	const client = useClient();
+	const queryClient = useQueryClient();
+	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const confirmed = useRef<string | undefined>(undefined);
+	const [error, setError] = useState<string | null>(null);
+	useEffect(() => () => {
+		if (timer.current) clearTimeout(timer.current);
+	}, []);
+
+	const shift = useCallback(
+		(hours: number) => {
+			if (!workspace?.latest_build.deadline) return;
+			const key = workspaceQueryKey(workspace.id);
+			const current = queryClient.getQueryData<Workspace>(key) ?? workspace;
+			const from = current.latest_build.deadline;
+			if (!from) return;
+			confirmed.current ??= from;
+			const next = new Date(Date.parse(from) + hours * 3_600_000).toISOString();
+			queryClient.setQueryData<Workspace>(key, { ...current, latest_build: { ...current.latest_build, deadline: next } });
+			setError(null);
+			if (timer.current) clearTimeout(timer.current);
+			timer.current = setTimeout(() => {
+				timer.current = null;
+				extendWorkspace(client, workspace.id, next)
+					.then(() => {
+						confirmed.current = undefined;
+					})
+					.catch((err: unknown) => {
+						const back = confirmed.current;
+						confirmed.current = undefined;
+						setError(err instanceof Error ? err.message : "The stop time did not change.");
+						const now = queryClient.getQueryData<Workspace>(key);
+						if (now && back) {
+							queryClient.setQueryData<Workspace>(key, { ...now, latest_build: { ...now.latest_build, deadline: back } });
+						}
+					});
+			}, 500);
+		},
+		[client, queryClient, workspace],
+	);
+
+	return { shift, error };
 };

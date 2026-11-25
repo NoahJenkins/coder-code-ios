@@ -880,3 +880,71 @@ export const previewErrors = (params: readonly PreviewParameter[]): Record<strin
 	}
 	return Object.fromEntries(errors);
 };
+
+// Deadline (the web's WorkspaceScheduleControls) ---------------------------
+
+const HOUR = 3_600_000;
+/** The server refuses a deadline less than 30 minutes away. */
+export const DEADLINE_MIN_MS = 30 * 60_000;
+/** The web lets users extend up to 24 hours after the build's last update. */
+export const DEADLINE_MAX_MS = 24 * HOUR;
+
+/** "in 3 hours", "in 45 minutes". */
+const fromNow = (ms: number): string => {
+	const minutes = Math.round(ms / 60_000);
+	if (minutes < 60) return `in ${Math.max(1, minutes)} minute${minutes === 1 ? "" : "s"}`;
+	const hours = Math.round(ms / HOUR);
+	return `in ${hours} hour${hours === 1 ? "" : "s"}`;
+};
+
+export interface DeadlineInfo {
+	text: string;
+	/** Less than an hour left, or the template makes it stop soon. */
+	danger: boolean;
+	canShorten: boolean;
+	canExtend: boolean;
+}
+
+/**
+ * The auto-stop text and the ±1 hour rules, as the web shows them. Null when
+ * the workspace is not running or stops only by hand.
+ */
+export const deadlineInfo = (ws: Workspace, now: number): DeadlineInfo | null => {
+	const build = ws.latest_build;
+	if (build.status !== "running" || !build.deadline) return null;
+	const deadline = Date.parse(build.deadline);
+	if (Number.isNaN(deadline) || deadline <= 0) return null;
+	const max = build.max_deadline ? Date.parse(build.max_deadline) : Number.NaN;
+	const requiredSoon = !Number.isNaN(max) && max > 0 && max - deadline < 2 * HOUR && max - now < 2 * HOUR;
+	const left = deadline - now;
+	const text = requiredSoon ? "Required to stop soon" : left <= 0 ? "Workspace is shutting down" : `Stops ${fromNow(left)}`;
+	const limit = Date.parse(build.updated_at) + DEADLINE_MAX_MS;
+	return {
+		text,
+		danger: requiredSoon || left < HOUR,
+		canShorten: Math.floor((deadline - (now + DEADLINE_MIN_MS)) / HOUR) >= 1,
+		canExtend: Math.floor((limit - deadline) / HOUR) >= 1,
+	};
+};
+
+// Agent startup logs (the web's AgentLogs) --------------------------------
+
+const scriptFailed = (s: { exit_code?: number; status?: string }) =>
+	(s.exit_code !== undefined && s.exit_code !== 0) || (!!s.status && s.status !== "ok");
+
+/** The web opens the logs by itself when the agent is not ready or a script failed. */
+export const agentLogsStartOpen = (agent: WorkspaceAgent): boolean =>
+	agent.logs_length > 0 &&
+	(agent.lifecycle_state !== "ready" ||
+		agent.status !== "connected" ||
+		(agent.scripts ?? []).some((s) => scriptFailed(s) || s.status === "timed_out"));
+
+// biome-ignore lint: the escape character is the point of this pattern.
+const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]/g;
+
+/** A log line as the web shows it: no color codes, and only the text after the last carriage return. */
+export const logLineText = (output: string): string => {
+	const plain = output.replace(ANSI, "");
+	const cr = plain.lastIndexOf("\r");
+	return cr >= 0 ? plain.slice(cr + 1) : plain;
+};
