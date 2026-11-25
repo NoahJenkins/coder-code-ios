@@ -1,15 +1,19 @@
+import * as Haptics from "expo-haptics";
 import { useMemo, useState } from "react";
 import {
+	ActionSheetIOS,
 	ActivityIndicator,
+	Alert,
 	FlatList,
 	KeyboardAvoidingView,
 	Pressable,
+	Share,
 	StyleSheet,
 	Text,
 	View,
 } from "react-native";
 
-import { deleteQueuedMessage } from "@/api/chats";
+import { deleteQueuedMessage, editQueuedMessage, promoteQueuedMessage } from "@/api/chats";
 import { useClient, useSession } from "@/auth/session";
 import { ChatAnswerContext } from "@/chat/answerContext";
 import { compactTokens, contextUsage, waitsForAnswer } from "@/chat/harnessTools";
@@ -32,15 +36,72 @@ import { StatusBadge } from "./StatusBadge";
 /** The widest a message column gets, so lines stay readable on the inner display. */
 const MAX_CONTENT_WIDTH = 760;
 
+/** What a row's long press and queued buttons do. */
+interface RowActions {
+	canEdit: boolean;
+	onEdit: (messageId: number, text: string) => void;
+	onPromote: (queuedId: number) => void;
+	onEditQueued: (queuedId: number, text: string) => void;
+}
+
+const showError = (title: string) => (err: unknown) =>
+	Alert.alert(title, err instanceof Error && err.message ? err.message : "Try again.");
+
+/** Copies text; the module loads on first use (older builds lack it). */
+const copyText = async (text: string) => {
+	try {
+		const Clipboard = await import("expo-clipboard");
+		await Clipboard.setStringAsync(text);
+		void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+	} catch {
+		// No clipboard module in this build: the share sheet can copy.
+		void Share.share({ message: text });
+	}
+};
+
+/** Edits a queued message: it waits while the user types, as on the web. */
+const editQueued = async (client: ReturnType<typeof useClient>, chatId: string, id: number, text: string) => {
+	try {
+		await editQueuedMessage(client, chatId, id, { editing: true });
+	} catch (err) {
+		return showError("The message cannot be edited")(err);
+	}
+	Alert.prompt(
+		"Edit queued message",
+		undefined,
+		[
+			{
+				text: "Cancel",
+				style: "cancel",
+				onPress: () => void editQueuedMessage(client, chatId, id, { editing: false }).catch(() => undefined),
+			},
+			{
+				text: "Save",
+				onPress: (next?: string) => {
+					const value = (next ?? "").trim();
+					void editQueuedMessage(client, chatId, id, {
+						...(value ? { content: [{ type: "text", text: value }] } : {}),
+						editing: false,
+					}).catch(showError("The message was not saved."));
+				},
+			},
+		],
+		"plain-text",
+		text,
+	);
+};
+
 function RowView({
 	row,
 	open,
+	actions,
 	layout,
 	onCancelQueued,
 }: {
 	row: Row;
 	/** The newest turn, while the agent runs or waits for the user. */
 	open: boolean;
+	actions: RowActions;
 	layout: LayoutClass;
 	onCancelQueued: (id: number) => void;
 }) {
@@ -49,7 +110,21 @@ function RowView({
 		case "user":
 			return (
 				<View style={[styles.userRow, width]}>
-					<View style={styles.userBubble}>
+					<Pressable
+						style={styles.userBubble}
+						onLongPress={() => {
+							const items = [
+								{ label: "Copy", run: () => void copyText(row.text) },
+								...(actions.canEdit ? [{ label: "Edit", run: () => actions.onEdit(row.id, row.text) }] : []),
+							];
+							ActionSheetIOS.showActionSheetWithOptions(
+								{ options: [...items.map((i) => i.label), "Cancel"], cancelButtonIndex: items.length },
+								(i) => items[i]?.run(),
+							);
+						}}
+						accessibilityActions={[{ name: "longpress", label: "Message actions" }]}
+						onAccessibilityAction={() => void copyText(row.text)}
+					>
 						<Text style={styles.userText} selectable>
 							{row.text || "(attachment)"}
 						</Text>
@@ -58,25 +133,46 @@ function RowView({
 								{row.attachments === 1 ? "1 attachment" : `${row.attachments} attachments`}
 							</Text>
 						) : null}
-					</View>
+					</Pressable>
 				</View>
 			);
 		case "assistant":
 			return (
-				<View style={[styles.assistantRow, width]}>
+				<Pressable
+					style={[styles.assistantRow, width]}
+					onLongPress={() => {
+						const text = row.blocks.flatMap((b) => (b.kind === "text" ? [b.text] : [])).join("\n\n");
+						if (text) void copyText(text);
+					}}
+					accessibilityHint="Touch and hold to copy the answer"
+				>
 					<AssistantTurn row={row} open={open} />
 					{row.live && row.blocks.length === 0 ? <ActivityIndicator style={styles.liveSpinner} /> : null}
-				</View>
+				</Pressable>
 			);
 		case "queued":
 			return (
 				<View style={[styles.userRow, width]}>
 					<View style={[styles.userBubble, styles.queuedBubble]}>
-						<Text style={styles.queuedLabel}>Queued</Text>
+						<Text style={styles.queuedLabel}>
+							{row.editing ? "Editing" : row.busyBehavior === "steer" ? "Next step" : "After turn"}
+						</Text>
 						<Text style={styles.queuedText}>{row.text}</Text>
-						<Pressable onPress={() => onCancelQueued(row.id)} hitSlop={8} accessibilityRole="button">
-							<Text style={styles.cancel}>Remove</Text>
-						</Pressable>
+						<View style={styles.queuedButtons}>
+							{row.busyBehavior !== "steer" && actions.canEdit ? (
+								<Pressable onPress={() => actions.onPromote(row.id)} hitSlop={8} accessibilityRole="button">
+									<Text style={styles.cancel}>Send now</Text>
+								</Pressable>
+							) : null}
+							{actions.canEdit ? (
+								<Pressable onPress={() => actions.onEditQueued(row.id, row.text)} hitSlop={8} accessibilityRole="button">
+									<Text style={styles.cancel}>Edit</Text>
+								</Pressable>
+							) : null}
+							<Pressable onPress={() => onCancelQueued(row.id)} hitSlop={8} accessibilityRole="button">
+								<Text style={styles.cancel}>Remove</Text>
+							</Pressable>
+						</View>
 					</View>
 				</View>
 			);
@@ -87,7 +183,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const client = useClient();
 	const layout = useLayoutClass();
 	const { inspectorOpen, setInspectorOpen } = useSplit();
-	const { chat, timeline, status, loaded, loadError, socketStatus, loadOlder, send, interrupt } =
+	const { chat, timeline, status, loaded, loadError, socketStatus, loadOlder, send, edit, interrupt } =
 		useChatTimeline(chatId);
 
 	const rows = useMemo(
@@ -117,8 +213,22 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const usage = contextUsage(chat?.harness);
 	const lastError = timeline.error ?? chat?.last_error;
 	const settings = useChatSettings(chat);
-	const withSettings = (text: string) =>
-		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
+	const withSettings = (text: string, options: { busyBehavior?: "steer" | "queue" } = {}) =>
+		send(text, { ...(settings.kind === "builtIn" ? settings.messageSettings() : {}), ...options });
+	// A sent message being edited in the composer.
+	const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
+	const onSend = async (text: string, options?: { busyBehavior?: "steer" | "queue" }) => {
+		if (!editing) return withSettings(text, options);
+		const res = await edit(editing.id, text, settings.kind === "builtIn" ? settings.messageSettings() : {});
+		setEditing(null);
+		return res;
+	};
+	const rowActions: RowActions = {
+		canEdit: isOwner,
+		onEdit: (id, text) => setEditing({ id, text }),
+		onPromote: (id) => void promoteQueuedMessage(client, chatId, id).catch(showError("The message was not sent.")),
+		onEditQueued: (id, text) => editQueued(client, chatId, id, text),
+	};
 
 	return (
 		<ChatAnswerContext.Provider value={answer}>
@@ -174,6 +284,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 							<RowView
 								row={item}
 								open={item.key === openTurnKey}
+								actions={rowActions}
 								layout={layout}
 								onCancelQueued={(id) => void deleteQueuedMessage(client, chatId, id)}
 							/>
@@ -207,10 +318,13 @@ export function Conversation({ chatId }: { chatId: string }) {
 
 				<ChatSettingsBar settings={settings} layout={layout} />
 				<Composer
+					key={editing ? `edit-${editing.id}` : chatId}
+					editing={editing}
+					onCancelEdit={() => setEditing(null)}
 					chatId={chatId}
 					busy={busy}
 					layout={layout}
-					onSend={withSettings}
+					onSend={onSend}
 					onStop={interrupt}
 					attached={settings.kind !== "none"}
 					commands={chat?.harness?.commands}
@@ -222,6 +336,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 }
 
 const styles = StyleSheet.create({
+	queuedButtons: { flexDirection: "row", gap: space.lg },
 	root: { flex: 1, backgroundColor: colors.background },
 	flex: { flex: 1 },
 	header: {

@@ -290,3 +290,17 @@ export const resetTransport = (state: TimelineState): TimelineState => ({
 
 export const lastMessageID = (state: TimelineState): number | undefined =>
 	state.messages.at(-1)?.id;
+
+/**
+ * An edited user message: keep the messages before it, add the server's
+ * new messages, drop the deleted ones, and clear the queue.
+ */
+export const applyEdited = (
+	state: TimelineState,
+	editedId: number,
+	res: { message: ChatMessage; messages?: readonly ChatMessage[]; deleted_message_ids?: readonly number[] },
+): TimelineState => {
+	const deleted = new Set(res.deleted_message_ids ?? []);
+	const kept = state.messages.filter((m) => m.id < editedId && !deleted.has(m.id));
+	return { ...state, messages: mergeMessages(kept, res.messages ?? [res.message]), queued: [], live: [] };
+};

@@ -45,7 +45,14 @@ describe("buildRows", () => {
 		const rows = buildRows(messages.slice(0, 1), [], [
 			{ id: 9, chat_id: "c", busy_behavior: "queue", created_at: base.created_at, content: [{ type: "text", text: "then test" }] },
 		]);
-		expect(rows.at(-1)).toEqual({ kind: "queued", key: "q9", id: 9, text: "then test" });
+		expect(rows.at(-1)).toEqual({
+			kind: "queued",
+			key: "q9",
+			id: 9,
+			text: "then test",
+			busyBehavior: "queue",
+			editing: false,
+		});
 	});
 });
 
