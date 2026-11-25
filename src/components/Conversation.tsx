@@ -22,8 +22,8 @@ import { type LayoutClass, useLayoutClass } from "@/layout/useLayoutClass";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
+import { AssistantTurn } from "./AssistantTurn";
 import { BackButton } from "./BackButton";
-import { BlockView } from "./Blocks";
 import { ChatErrorCallout } from "./ChatErrorCallout";
 import { ChatSettingsBar } from "./ChatSettingsBar";
 import { Composer } from "./Composer";
@@ -61,9 +61,7 @@ function RowView({
 		case "assistant":
 			return (
 				<View style={[styles.assistantRow, width]}>
-					{row.blocks.map((block, i) => (
-						<BlockView key={block.kind === "tool" ? block.id : `${block.kind}-${i}`} block={block} live={row.live} />
-					))}
+					<AssistantTurn row={row} />
 					{row.live && row.blocks.length === 0 ? <ActivityIndicator style={styles.liveSpinner} /> : null}
 				</View>
 			);

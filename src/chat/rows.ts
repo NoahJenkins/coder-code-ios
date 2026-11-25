@@ -4,7 +4,16 @@ import { applyLivePart, type LiveBlock } from "./timeline";
 
 export type Row =
 	| { kind: "user"; key: string; text: string; attachments: number; createdAt: string }
-	| { kind: "assistant"; key: string; blocks: LiveBlock[]; live: boolean }
+	| {
+			kind: "assistant";
+			key: string;
+			blocks: LiveBlock[];
+			live: boolean;
+			/** When the turn started: the user message before it, else its first message. */
+			startedAt?: string;
+			/** When its newest durable message was written. */
+			endedAt?: string;
+	  }
 	| { kind: "queued"; key: string; id: number; text: string };
 
 const textOf = (parts: readonly ChatMessagePart[] | undefined): string =>
@@ -50,9 +59,17 @@ export const buildRows = (
 				let row = lastAssistant();
 				if (!row) {
 					if (message.role === "tool") break;
-					row = { kind: "assistant", key: `m${message.id}`, blocks: [], live: false };
+					const before = rows.at(-1);
+					row = {
+						kind: "assistant",
+						key: `m${message.id}`,
+						blocks: [],
+						live: false,
+						startedAt: before?.kind === "user" ? before.createdAt : message.created_at,
+					};
 					rows.push(row);
 				}
+				row.endedAt = message.created_at;
 				for (const part of message.content ?? []) {
 					row.blocks = applyLivePart(row.blocks, part);
 				}
@@ -72,7 +89,14 @@ export const buildRows = (
 			row.blocks = [...row.blocks, ...live];
 			row.live = true;
 		} else {
-			rows.push({ kind: "assistant", key: "live", blocks: [...live], live: true });
+			const before = rows.at(-1);
+			rows.push({
+				kind: "assistant",
+				key: "live",
+				blocks: [...live],
+				live: true,
+				startedAt: before?.kind === "user" ? before.createdAt : undefined,
+			});
 		}
 	}
 

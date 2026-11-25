@@ -182,7 +182,7 @@ export function GeneralPage() {
 				/>
 				<SettingsSwitchRow
 					label="Collapse assistant steps"
-					description="On the web, each turn's steps fold into one row with the time the agent worked. The app shows every step for now."
+					description="Fold each turn's steps into one row that shows how long the agent worked. Answers and questions stay visible."
 					value={!!prefs.collapse_assistant_steps}
 					onChange={(on) => save.mutate({ collapse_assistant_steps: on })}
 					disabled={!loaded}
