@@ -30,6 +30,7 @@ import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
 import { AssistantTurn, FoldStateProvider } from "./AssistantTurn";
+import { MessageAttachments } from "./Attachments";
 import { BackButton } from "./BackButton";
 import { ChatErrorCallout } from "./ChatErrorCallout";
 import { ChatSettingsBar } from "./ChatSettingsBar";
@@ -114,7 +115,7 @@ function RowView({
 	switch (row.kind) {
 		case "user": {
 			// An edit sends text only, so a message with files cannot be edited without losing them.
-			const editable = actions.canEdit && row.attachments === 0;
+			const editable = actions.canEdit && row.attachments === 0 && row.files.length === 0;
 			const showMessageMenu = () => {
 				const items = [
 					{ label: "Copy", run: () => void copyText(row.text) },
@@ -127,14 +128,15 @@ function RowView({
 			};
 			return (
 				<View style={[styles.userRow, width]}>
+					<MessageAttachments files={row.files} />
 					<Pressable
-						style={styles.userBubble}
+						style={[styles.userBubble, !row.text && row.files.length > 0 && styles.hidden]}
 						onLongPress={showMessageMenu}
 						accessibilityActions={[{ name: "longpress", label: "Message actions" }]}
 						onAccessibilityAction={showMessageMenu}
 					>
 						<Text style={styles.userText} selectable>
-							{row.text || "(attachment)"}
+							{row.text || (row.files.length > 0 ? "" : "(attachment)")}
 						</Text>
 						{row.attachments > 0 && row.text ? (
 							<Text style={styles.attachments}>
@@ -231,7 +233,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const settings = useChatSettings(chat);
 	const withSettings = (
 		text: string,
-		extra: { plan_mode?: "plan" | ""; busyBehavior?: "steer" | "queue" } = {},
+		extra: { plan_mode?: "plan" | ""; busyBehavior?: "steer" | "queue"; fileIds?: readonly string[] } = {},
 	) => send(text, { ...(settings.kind === "builtIn" ? settings.messageSettings() : {}), ...extra });
 	const answer = {
 		chatId,
@@ -269,7 +271,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 			: undefined;
 	// A sent message being edited in the composer.
 	const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
-	const onSend = async (text: string, options?: { busyBehavior?: "steer" | "queue" }) => {
+	const onSend = async (text: string, options?: { busyBehavior?: "steer" | "queue"; fileIds?: readonly string[] }) => {
 		if (!editing) return withSettings(text, options);
 		const session = editing;
 		const res = await edit(session.id, text, settings.kind === "builtIn" ? settings.messageSettings() : {});
@@ -381,6 +383,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 					busy={busy}
 					layout={layout}
 					onSend={onSend}
+					organizationId={chat?.organization_id}
 					onStop={interrupt}
 					attached={settings.kind !== "none"}
 					commands={chat?.harness?.commands}
@@ -392,6 +395,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 }
 
 const styles = StyleSheet.create({
+	hidden: { display: "none" },
 	queuedButtons: { flexDirection: "row", gap: space.lg },
 	root: { flex: 1, backgroundColor: colors.background },
 	flex: { flex: 1 },

@@ -1,9 +1,19 @@
 import type { ChatMessage, ChatMessagePart, ChatQueuedMessage } from "@/api/typesGenerated";
 
+import { type AttachmentRef, fileParts } from "./attachments";
 import { applyLivePart, type LiveBlock } from "./timeline";
 
 export type Row =
-	| { kind: "user"; key: string; id: number; text: string; attachments: number; createdAt: string }
+	| {
+			kind: "user";
+			key: string;
+			id: number;
+			text: string;
+			/** Parts that are not text or files (shown as a count). */
+			attachments: number;
+			files: AttachmentRef[];
+			createdAt: string;
+	  }
 	| {
 			kind: "assistant";
 			key: string;
@@ -64,7 +74,8 @@ export const buildRows = (
 					key: `m${message.id}`,
 					id: message.id,
 					text: textOf(message.content),
-					attachments: countAttachments(message.content),
+					attachments: countAttachments(message.content) - fileParts(message.content).length,
+					files: fileParts(message.content),
 					createdAt: message.created_at,
 				});
 				break;

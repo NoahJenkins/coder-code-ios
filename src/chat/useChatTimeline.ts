@@ -103,12 +103,18 @@ export const useChatTimeline = (chatId: string) => {
 				busyBehavior?: ChatBusyBehavior;
 				model_config_id?: string;
 				reasoning_effort?: string;
+				/** Uploaded chat files, sent after the text as the web does. */
+				fileIds?: readonly string[];
+
 				/** "" ends plan mode with this message (the web's Implement). */
 				plan_mode?: "plan" | "";
 			} = {},
 		) => {
 			const res = await sendChatMessage(client, chatId, {
-				content: [{ type: "text", text }],
+				content: [
+					...(text ? [{ type: "text" as const, text }] : []),
+					...(options.fileIds ?? []).map((file_id) => ({ type: "file" as const, file_id })),
+				],
 				busy_behavior: options.busyBehavior,
 				...(options.plan_mode !== undefined ? { plan_mode: options.plan_mode as "plan" } : {}),
 				// The built-in agent's model and effort apply per message.

@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { SymbolView } from "expo-symbols";
 import { useState } from "react";
 import {
 	ActionSheetIOS,
@@ -15,14 +16,22 @@ import type { ChatHarnessCommand } from "@/api/typesGenerated";
 
 import { getDraft, setDraft } from "@/chat/drafts";
 import { matchCommands } from "@/chat/harnessTools";
+import { useAttachments } from "@/chat/useAttachments";
 import type { LayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
+
+import { PendingAttachments } from "./Attachments";
 
 interface Props {
 	chatId: string;
 	busy: boolean;
 	layout: LayoutClass;
-	onSend: (text: string, options?: { busyBehavior?: "steer" | "queue" }) => Promise<unknown>;
+	onSend: (
+		text: string,
+		options?: { fileIds?: readonly string[]; busyBehavior?: "steer" | "queue" },
+	) => Promise<unknown>;
+	/** The chat's organization: attachments upload into it. No attach button without it. */
+	organizationId?: string;
 	onStop: () => Promise<unknown>;
 	/** A settings bar sits right above: it draws the separator. */
 	attached?: boolean;
@@ -45,9 +54,11 @@ export function Composer({
 	onStop,
 	attached = false,
 	commands,
+	organizationId,
 	editing,
 	onCancelEdit,
 }: Props) {
+	const files = useAttachments(organizationId);
 	// An edit starts with the message's text and does not touch the draft.
 	const [text, setText] = useState(() => (editing ? editing.text : getDraft(chatId)));
 	const [sending, setSending] = useState(false);
@@ -61,12 +72,18 @@ export function Composer({
 
 	const send = async (busyBehavior?: "steer" | "queue") => {
 		const value = text.trim();
-		if (!value || sending) return;
+		// A failed file blocks Send: the text may refer to it. Remove it first.
+		if ((!value && files.fileIds.length === 0) || sending || files.uploading || files.hasErrors) return;
+		const sentKeys = files.doneKeys;
 		setSending(true);
 		setError(null);
 		try {
-			await onSend(value, busyBehavior ? { busyBehavior } : undefined);
+			await onSend(value, {
+				...(files.fileIds.length > 0 ? { fileIds: files.fileIds } : {}),
+				...(busyBehavior ? { busyBehavior } : {}),
+			});
 			update("");
+			files.clear(sentKeys);
 			void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "The message was not sent.");
@@ -86,7 +103,8 @@ export function Composer({
 		}
 	};
 
-	const canSend = text.trim().length > 0 && !sending;
+	const canSend =
+		(text.trim().length > 0 || files.fileIds.length > 0) && !sending && !files.uploading && !files.hasErrors;
 	const suggestions = matchCommands(text, commands).slice(0, 6);
 
 	return (
@@ -124,7 +142,19 @@ export function Composer({
 					))}
 				</ScrollView>
 			) : null}
+			<PendingAttachments items={files.items} onRemove={files.remove} />
 			<View style={styles.row}>
+				{organizationId && !editing ? (
+					<Pressable
+						onPress={files.pick}
+						style={({ pressed }) => [styles.attach, pressed && styles.pressed]}
+						accessibilityRole="button"
+						accessibilityLabel="Attach a photo or file"
+						hitSlop={6}
+					>
+						<SymbolView name="paperclip" size={22} tintColor={colors.tint} />
+					</Pressable>
+				) : null}
 				<TextInput
 					style={[styles.input, layout === "regular" && styles.inputRegular]}
 					value={text}
@@ -186,6 +216,7 @@ export function Composer({
 }
 
 const styles = StyleSheet.create({
+	attach: { minWidth: 40, minHeight: 44, alignItems: "center", justifyContent: "center" },
 	editBar: { flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs },
 	editText: { flex: 1, fontSize: 13, color: colors.secondaryLabel },
 	editCancel: { fontSize: 15, color: colors.tint },

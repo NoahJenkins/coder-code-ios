@@ -129,6 +129,31 @@ export class CoderClient {
 		return (text ? JSON.parse(text) : undefined) as T;
 	}
 
+	/**
+	 * Sends a file as the raw request body (the chat files API is not
+	 * multipart). `body` is called again for a resend after a token refresh,
+	 * because a body cannot be read twice.
+	 */
+	async upload<T>(
+		path: string,
+		options: { query?: Query; body: () => Promise<Blob>; headers: Record<string, string> },
+	): Promise<T> {
+		const send = async (token: string) =>
+			fetch(buildURL(this.credentials.baseURL, path, options.query), {
+				method: "POST",
+				headers: { Accept: "application/json", Authorization: `Bearer ${token}`, ...options.headers },
+				body: await options.body(),
+			});
+		let res = await send(await this.credentials.getAccessToken());
+		if (res.status === 401) {
+			const token = await this.credentials.refreshAccessToken();
+			if (token) res = await send(token);
+		}
+		if (!res.ok) throw await readError(res);
+		const text = await res.text();
+		return (text ? JSON.parse(text) : undefined) as T;
+	}
+
 	/** Builds a WebSocket URL for an API path. */
 	webSocketURL(path: string, query?: Query): string {
 		return buildURL(this.credentials.baseURL, path, query).replace(
