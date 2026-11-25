@@ -35,6 +35,12 @@ export const restoreAppearance = async (): Promise<AppearancePreference> => {
 	}
 };
 
+/** Applies and saves a choice on this device, for example the account's theme. */
+export const setAppearancePreference = (pref: AppearancePreference) => {
+	apply(pref);
+	void SecureStore.setItemAsync(KEY, pref).catch(() => undefined);
+};
+
 export const useAppearancePreference = () => {
 	const [pref, setPref] = useState<AppearancePreference>("system");
 

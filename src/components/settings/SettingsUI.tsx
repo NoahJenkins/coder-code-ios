@@ -1,7 +1,19 @@
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import type { ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import {
+	ActivityIndicator,
+	Modal,
+	Pressable,
+	ScrollView,
+	StyleSheet,
+	Switch,
+	Text,
+	TextInput,
+	type TextInputProps,
+	View,
+} from "react-native";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { useLayoutClass } from "@/layout/useLayoutClass";
@@ -197,4 +209,148 @@ const styles = StyleSheet.create({
 	note: { fontSize: 15, color: colors.secondaryLabel, padding: space.md },
 	noteDanger: { color: colors.danger },
 	pressed: { opacity: 0.6 },
+});
+
+/**
+ * A page sheet for a form (create or edit), with Cancel and a save button
+ * in its header. It has its own safe area, as the inspector sheet does.
+ */
+export function SettingsFormSheet({
+	visible,
+	title,
+	onCancel,
+	onSave,
+	saveLabel = "Save",
+	saving,
+	canSave,
+	error,
+	children,
+}: {
+	visible: boolean;
+	title: string;
+	onCancel: () => void;
+	/** No save button when absent (a sheet that only shows a result). */
+	onSave?: () => void;
+	saveLabel?: string;
+	saving?: boolean;
+	canSave?: boolean;
+	error?: string | null;
+	children: ReactNode;
+}) {
+	return (
+		<Modal visible={visible} animationType="slide" presentationStyle="pageSheet" onRequestClose={onCancel}>
+			<SafeAreaProvider>
+				<ColumnSafeArea edges={["left", "right", "bottom"]} style={styles.root}>
+					<View style={sheetStyles.header}>
+						<Pressable onPress={onCancel} hitSlop={8} accessibilityRole="button" style={sheetStyles.side}>
+							<Text style={settingsStyles.buttonText}>{onSave ? "Cancel" : "Done"}</Text>
+						</Pressable>
+						<Text style={sheetStyles.title} accessibilityRole="header" numberOfLines={1}>
+							{title}
+						</Text>
+						<View style={[sheetStyles.side, sheetStyles.right]}>
+							{onSave ? (
+								saving ? (
+									<ActivityIndicator />
+								) : (
+									<Pressable
+										onPress={onSave}
+										disabled={!canSave}
+										hitSlop={8}
+										accessibilityRole="button"
+										accessibilityState={{ disabled: !canSave }}
+									>
+										<Text style={[settingsStyles.buttonText, sheetStyles.save, !canSave && sheetStyles.disabled]}>
+											{saveLabel}
+										</Text>
+									</Pressable>
+								)
+							) : null}
+						</View>
+					</View>
+					<ScrollView
+						contentContainerStyle={styles.content}
+						keyboardShouldPersistTaps="handled"
+						keyboardDismissMode="interactive"
+						automaticallyAdjustKeyboardInsets
+					>
+						{error ? <SettingsNote tone="danger">{error}</SettingsNote> : null}
+						{children}
+					</ScrollView>
+				</ColumnSafeArea>
+			</SafeAreaProvider>
+		</Modal>
+	);
+}
+
+/** A labelled text input for a form sheet. */
+export function SettingsField({
+	label,
+	help,
+	error,
+	...input
+}: TextInputProps & { label: string; help?: string; error?: string | null }) {
+	return (
+		<View style={sheetStyles.field}>
+			<Text style={sheetStyles.fieldLabel}>{label}</Text>
+			<TextInput
+				placeholderTextColor={colors.tertiaryLabel}
+				accessibilityLabel={label}
+				accessibilityHint={help}
+				{...input}
+				style={[settingsStyles.input, input.multiline && sheetStyles.multiline, input.editable === false && sheetStyles.readOnly, input.style]}
+			/>
+			{error ? <Text style={sheetStyles.fieldError}>{error}</Text> : help ? <Text style={sheetStyles.fieldHelp}>{help}</Text> : null}
+		</View>
+	);
+}
+
+/** "3 days ago", "in 2 hours". */
+export const relative = (iso: string | undefined, now = Date.now()): string => {
+	if (!iso) return "never";
+	const ms = new Date(iso).getTime() - now;
+	if (!Number.isFinite(ms)) return "never";
+	const abs = Math.abs(ms);
+	const units: [number, string][] = [
+		[86_400_000 * 365, "year"],
+		[86_400_000 * 30, "month"],
+		[86_400_000, "day"],
+		[3_600_000, "hour"],
+		[60_000, "minute"],
+	];
+	for (const [size, unit] of units) {
+		if (abs >= size) {
+			const n = Math.floor(abs / size);
+			const text = `${n} ${unit}${n === 1 ? "" : "s"}`;
+			return ms < 0 ? `${text} ago` : `in ${text}`;
+		}
+	}
+	return ms < 0 ? "just now" : "in less than a minute";
+};
+
+/** The error text of a failed request. */
+export const errorText = (err: unknown, fallback: string): string =>
+	err instanceof Error && err.message ? err.message : fallback;
+
+const sheetStyles = StyleSheet.create({
+	header: {
+		flexDirection: "row",
+		alignItems: "center",
+		minHeight: 56,
+		paddingHorizontal: space.lg,
+		borderBottomWidth: StyleSheet.hairlineWidth,
+		borderBottomColor: colors.separator,
+		backgroundColor: colors.background,
+	},
+	side: { minWidth: 72, minHeight: 44, justifyContent: "center" },
+	right: { alignItems: "flex-end" },
+	title: { flex: 1, textAlign: "center", fontSize: 17, fontWeight: "600", color: colors.label },
+	save: { fontWeight: "600" },
+	disabled: { opacity: 0.4 },
+	field: { gap: space.xs },
+	fieldLabel: { fontSize: 13, fontWeight: "600", color: colors.secondaryLabel },
+	fieldHelp: { fontSize: 13, color: colors.secondaryLabel },
+	fieldError: { fontSize: 13, color: colors.danger },
+	multiline: { minHeight: 96, textAlignVertical: "top" },
+	readOnly: { color: colors.secondaryLabel },
 });
