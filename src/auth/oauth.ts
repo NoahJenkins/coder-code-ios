@@ -41,20 +41,54 @@ interface AuthorizationServerMetadata {
 	registration_endpoint?: unknown;
 }
 
-const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+const originOf = (url: string): string | null => {
+	try {
+		return new URL(url).origin;
+	} catch {
+		return null;
+	}
+};
 
-/** Maps RFC 8414 authorization server metadata to a discovery document. */
-export const discoveryFromMetadata = (metadata: AuthorizationServerMetadata): DiscoveryDocument | null => {
-	const authorizationEndpoint = str(metadata.authorization_endpoint);
-	const tokenEndpoint = str(metadata.token_endpoint);
+/**
+ * An endpoint only when it is an absolute URL on the deployment's own
+ * origin. coderd is its own authorization server, so an endpoint on another
+ * host is wrong or hostile: the app would send codes and refresh tokens to it.
+ */
+const sameOrigin = (v: unknown, origin: string): string | undefined =>
+	typeof v === "string" && v && originOf(v) === origin ? v : undefined;
+
+/**
+ * Maps RFC 8414 authorization server metadata to a discovery document. Null
+ * when a required endpoint is missing or is not on the deployment's origin.
+ */
+export const discoveryFromMetadata = (
+	metadata: AuthorizationServerMetadata,
+	baseURL: string,
+): DiscoveryDocument | null => {
+	const origin = originOf(baseURL);
+	if (!origin) return null;
+	const authorizationEndpoint = sameOrigin(metadata.authorization_endpoint, origin);
+	const tokenEndpoint = sameOrigin(metadata.token_endpoint, origin);
 	if (!authorizationEndpoint || !tokenEndpoint) return null;
 	return {
 		authorizationEndpoint,
 		tokenEndpoint,
-		revocationEndpoint: str(metadata.revocation_endpoint),
-		registrationEndpoint: str(metadata.registration_endpoint),
+		revocationEndpoint: sameOrigin(metadata.revocation_endpoint, origin),
+		registrationEndpoint: sameOrigin(metadata.registration_endpoint, origin),
 	};
 };
+
+/** The OpenID fallback, held to the same origin rule. */
+const checkedDiscovery = (doc: DiscoveryDocument, baseURL: string): DiscoveryDocument | null =>
+	discoveryFromMetadata(
+		{
+			authorization_endpoint: doc.authorizationEndpoint,
+			token_endpoint: doc.tokenEndpoint,
+			revocation_endpoint: doc.revocationEndpoint,
+			registration_endpoint: doc.registrationEndpoint,
+		},
+		baseURL,
+	);
 
 export interface OAuthTokens {
 	accessToken: string;
@@ -74,19 +108,23 @@ const fetchMetadata = async (baseURL: string): Promise<DiscoveryDocument | null>
 	const res = await fetch(`${baseURL}/.well-known/oauth-authorization-server`, {
 		headers: { Accept: "application/json" },
 	});
+	// A redirect to another origin is not this deployment's metadata.
+	if (res.url && originOf(res.url) !== originOf(baseURL)) return null;
 	if (!res.ok || !(res.headers.get("content-type") ?? "").includes("json")) return null;
-	return discoveryFromMetadata((await res.json()) as AuthorizationServerMetadata);
+	return discoveryFromMetadata((await res.json()) as AuthorizationServerMetadata, baseURL);
 };
 
 export const discover = async (baseURL: string): Promise<DiscoveryDocument> => {
 	try {
 		const metadata = await fetchMetadata(baseURL).catch(() => null);
-		return metadata ?? (await fetchDiscoveryAsync(baseURL));
+		const doc = metadata ?? checkedDiscovery(await fetchDiscoveryAsync(baseURL), baseURL);
+		if (!doc) throw new Error("no usable discovery document");
+		return doc;
 	} catch {
 		throw new ApiError(
 			404,
 			"This deployment does not offer OAuth2 sign-in.",
-			"Start coderd with --oauth2-provider-enable, or sign in with a session token.",
+			"Enter the deployment's own address (its access URL). The server must run with --oauth2-provider-enable. You can also sign in with a session token.",
 		);
 	}
 };
@@ -132,14 +170,26 @@ export const registerClient = async (discovery: DiscoveryDocument): Promise<stri
 
 const safeKey = (s: string) => s.replace(/[^A-Za-z0-9.-]/g, "_");
 
+/** 32-bit FNV-1a as 8 hex digits: a short, stable key part for an exact string. */
+export const fnv1a = (s: string): string => {
+	let hash = 2166136261;
+	for (const char of s) {
+		hash ^= char.charCodeAt(0);
+		hash = Math.imul(hash, 16777619);
+	}
+	return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
 /**
  * A client is registered for one redirect URI. The app's own build keeps
- * the original key; Expo Go saves one client per redirect URI.
+ * the original key, so saved clients stay valid. Expo Go saves one client
+ * per exact deployment URL and redirect URI (hashed, because the key
+ * characters are limited and a lossy escape could join two addresses).
  */
 const clientKey = (baseURL: string) => {
 	const redirect = redirectUri();
 	const base = `coder.oauth.client.${safeKey(baseURL)}`;
-	return redirect === APP_REDIRECT_URI ? base : `${base}.redirect.${safeKey(redirect)}`;
+	return redirect === APP_REDIRECT_URI ? base : `${base}.redirect.${fnv1a(`${baseURL}\n${redirect}`)}`;
 };
 
 /**
