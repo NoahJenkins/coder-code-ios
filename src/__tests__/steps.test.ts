@@ -6,7 +6,9 @@ const think = (t: string): LiveBlock => ({ kind: "reasoning", text: t });
 const tool = (id: string, name = "execute"): LiveBlock => ({ kind: "tool", id, name, args: "{}", result: "ok" });
 
 const shape = (blocks: LiveBlock[], live = false) =>
-	foldTurn(blocks, live).map((p) => (p.kind === "steps" ? `steps(${p.blocks.map((b) => b.index).join(",")})` : `${p.index}`));
+	foldTurn(blocks, live).map((p) =>
+		p.kind === "steps" ? `steps(${p.blocks.map((b) => b.index).join(",")})` : `${p.index}`,
+	);
 
 describe("foldTurn", () => {
 	it("folds work and narration, and keeps the answer", () => {
@@ -21,12 +23,27 @@ describe("foldTurn", () => {
 	});
 
 	it("never folds steps that need the user or mark a boundary", () => {
+		// A visible card ends a piece, so the order stays right.
 		expect(shape([tool("a"), tool("p", "acp_permission"), tool("b"), text("done")])).toEqual([
-			"steps(0,2)",
+			"steps(0)",
 			"1",
+			"steps(2)",
 			"3",
 		]);
 		expect(shape([tool("s", "chat_summarized"), text("x")])).toEqual(["0", "1"]);
+	});
+
+	it("keeps text of an open turn in place between pieces", () => {
+		expect(shape([tool("a"), text("why"), tool("b"), tool("p", "acp_permission")], true)).toEqual([
+			"steps(0)",
+			"1",
+			"steps(2)",
+			"3",
+		]);
+	});
+
+	it("does not fold thinking without a tool call, as the web", () => {
+		expect(shape([think("t"), text("answer")])).toEqual(["0", "1"]);
 	});
 
 	it("leaves a turn without work alone", () => {

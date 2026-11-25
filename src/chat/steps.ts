@@ -25,33 +25,40 @@ export type TurnPiece =
 	| { kind: "steps"; blocks: { block: LiveBlock; index: number }[]; stepCount: number };
 
 /**
- * The turn's blocks with its work folded into one "steps" piece, at the
- * place of the first folded block. In a finished turn, text before the last
+ * The turn's blocks with its work folded into "steps" pieces, in order. A
+ * piece ends at every block that stays visible (an answer, a question, a
+ * permission card, a boundary), so opening a piece never shows a step
+ * before the card that allowed it. In a finished turn, text before the last
  * work block is narration and folds too; the text after it is the answer.
- * In a live turn, all text stays visible, because the newest text can be
- * the answer.
+ * In an open turn (running or waiting for the user), all text stays
+ * visible. A piece without a tool call (thinking only) is not folded, as
+ * on the web.
  */
-export const foldTurn = (blocks: readonly LiveBlock[], live: boolean): TurnPiece[] => {
+export const foldTurn = (blocks: readonly LiveBlock[], open: boolean): TurnPiece[] => {
 	let lastWork = -1;
 	blocks.forEach((b, i) => {
 		if (isWork(b)) lastWork = i;
 	});
-	if (lastWork < 0) return blocks.map((block, index) => ({ kind: "block", block, index }));
-	const folds = (b: LiveBlock, i: number) => isWork(b) || (!live && b.kind === "text" && i < lastWork);
+	const folds = (b: LiveBlock, i: number) => isWork(b) || (!open && b.kind === "text" && i < lastWork);
 	const pieces: TurnPiece[] = [];
 	let steps: Extract<TurnPiece, { kind: "steps" }> | null = null;
+	const flush = () => {
+		if (!steps) return;
+		if (steps.stepCount > 0) pieces.push(steps);
+		else for (const b of steps.blocks) pieces.push({ kind: "block", ...b });
+		steps = null;
+	};
 	blocks.forEach((block, index) => {
 		if (folds(block, index)) {
-			if (!steps) {
-				steps = { kind: "steps", blocks: [], stepCount: 0 };
-				pieces.push(steps);
-			}
+			steps ??= { kind: "steps", blocks: [], stepCount: 0 };
 			steps.blocks.push({ block, index });
 			if (block.kind === "tool") steps.stepCount++;
 		} else {
+			flush();
 			pieces.push({ kind: "block", block, index });
 		}
 	});
+	flush();
 	return pieces;
 };
 

@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
 	ActivityIndicator,
 	FlatList,
@@ -22,7 +22,7 @@ import { type LayoutClass, useLayoutClass } from "@/layout/useLayoutClass";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
-import { AssistantTurn } from "./AssistantTurn";
+import { AssistantTurn, FoldStateProvider } from "./AssistantTurn";
 import { BackButton } from "./BackButton";
 import { ChatErrorCallout } from "./ChatErrorCallout";
 import { ChatSettingsBar } from "./ChatSettingsBar";
@@ -34,10 +34,13 @@ const MAX_CONTENT_WIDTH = 760;
 
 function RowView({
 	row,
+	open,
 	layout,
 	onCancelQueued,
 }: {
 	row: Row;
+	/** The newest turn, while the agent runs or waits for the user. */
+	open: boolean;
 	layout: LayoutClass;
 	onCancelQueued: (id: number) => void;
 }) {
@@ -61,7 +64,7 @@ function RowView({
 		case "assistant":
 			return (
 				<View style={[styles.assistantRow, width]}>
-					<AssistantTurn row={row} />
+					<AssistantTurn row={row} open={open} />
 					{row.live && row.blocks.length === 0 ? <ActivityIndicator style={styles.liveSpinner} /> : null}
 				</View>
 			);
@@ -92,6 +95,13 @@ export function Conversation({ chatId }: { chatId: string }) {
 		[timeline.messages, timeline.live, timeline.queued],
 	);
 	const busy = isBusy(status);
+	// Open folds of this chat (see AssistantTurn).
+	const [folds] = useState(() => new Map<string, boolean>());
+	// The newest assistant turn is open while the agent runs or waits for the
+	// user; its text stays visible when steps are collapsed. Rows are newest
+	// first here.
+	const openTurnKey =
+		busy || status === "requires_action" ? rows.find((r) => r.kind === "assistant")?.key : undefined;
 	const { state } = useSession();
 	const userId = state.status === "signedIn" ? state.user?.id : undefined;
 	// Only the owner answers requests and changes settings (the server checks
@@ -155,6 +165,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 				) : !loaded ? (
 					<ActivityIndicator style={styles.center} />
 				) : (
+					<FoldStateProvider value={folds}>
 					<FlatList
 						inverted
 						data={rows}
@@ -162,6 +173,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 						renderItem={({ item }) => (
 							<RowView
 								row={item}
+								open={item.key === openTurnKey}
 								layout={layout}
 								onCancelQueued={(id) => void deleteQueuedMessage(client, chatId, id)}
 							/>
@@ -175,6 +187,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 						maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 120 }}
 						ListEmptyComponent={<Text style={styles.empty}>No messages yet.</Text>}
 					/>
+					</FoldStateProvider>
 				)}
 
 				{lastError && status === "error" ? (

@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import { SymbolView } from "expo-symbols";
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
 
 import type { Row } from "@/chat/rows";
@@ -11,6 +11,13 @@ import { colors, space } from "@/theme";
 import { BlockView } from "./Blocks";
 
 type AssistantRow = Extract<Row, { kind: "assistant" }>;
+
+/**
+ * Which folds are open, by turn and piece. It lives outside the list cells,
+ * so a fold stays open when the live row becomes a saved row (a new key).
+ */
+const FoldState = createContext<Map<string, boolean>>(new Map());
+export const FoldStateProvider = FoldState.Provider;
 
 /** The time now, once a second while `on`. */
 const useClock = (on: boolean) => {
@@ -25,16 +32,24 @@ const useClock = (on: boolean) => {
 
 function StepsFold({
 	row,
+	turnOpen,
 	blocks,
 	stepCount,
 }: {
 	row: AssistantRow;
+	turnOpen: boolean;
 	blocks: { block: AssistantRow["blocks"][number]; index: number }[];
 	stepCount: number;
 }) {
-	const [open, setOpen] = useState(false);
-	const now = useClock(row.live);
-	const label = stepsLabel({ live: row.live, stepCount, startedAt: row.startedAt, endedAt: row.endedAt, now });
+	const store = useContext(FoldState);
+	const id = `${row.turnKey}:${blocks[0]?.index ?? 0}`;
+	const [open, setOpenState] = useState(() => store.get(id) ?? false);
+	const setOpen = (next: boolean) => {
+		store.set(id, next);
+		setOpenState(next);
+	};
+	const now = useClock(turnOpen);
+	const label = stepsLabel({ live: turnOpen, stepCount, startedAt: row.startedAt, endedAt: row.endedAt, now });
 	return (
 		<View style={styles.fold}>
 			<Pressable
@@ -44,10 +59,11 @@ function StepsFold({
 				}}
 				style={({ pressed }) => [styles.header, pressed && styles.pressed]}
 				accessibilityRole="button"
+				accessibilityLabel={label}
 				accessibilityState={{ expanded: open }}
 				accessibilityHint={open ? "Hides the steps" : "Shows the steps"}
 			>
-				{row.live ? (
+				{turnOpen ? (
 					<ActivityIndicator size="small" />
 				) : (
 					<SymbolView name="checkmark.circle" size={16} tintColor={colors.secondaryLabel} />
@@ -58,7 +74,11 @@ function StepsFold({
 			{open ? (
 				<View style={styles.steps}>
 					{blocks.map(({ block, index }) => (
-						<BlockView key={block.kind === "tool" ? block.id : `${block.kind}-${index}`} block={block} live={row.live} />
+						<BlockView
+							key={block.kind === "tool" ? block.id : `${block.kind}-${index}`}
+							block={block}
+							live={row.live}
+						/>
 					))}
 				</View>
 			) : null}
@@ -70,16 +90,23 @@ function StepsFold({
  * One assistant turn. With "Collapse assistant steps" on (a setting shared
  * with the web UI), the turn's work folds into one row.
  */
-export function AssistantTurn({ row }: { row: AssistantRow }) {
+export function AssistantTurn({ row, open }: { row: AssistantRow; open: boolean }) {
 	const prefs = useDisplayPreferences();
 	if (!prefs.collapse_assistant_steps) {
 		return row.blocks.map((block, i) => (
 			<BlockView key={block.kind === "tool" ? block.id : `${block.kind}-${i}`} block={block} live={row.live} />
 		));
 	}
-	return foldTurn(row.blocks, row.live).map((piece) =>
+	const turnOpen = open || row.live;
+	return foldTurn(row.blocks, turnOpen).map((piece) =>
 		piece.kind === "steps" ? (
-			<StepsFold key={`steps-${piece.blocks[0].index}`} row={row} blocks={piece.blocks} stepCount={piece.stepCount} />
+			<StepsFold
+				key={`steps-${piece.blocks[0].index}`}
+				row={row}
+				turnOpen={turnOpen}
+				blocks={piece.blocks}
+				stepCount={piece.stepCount}
+			/>
 		) : (
 			<BlockView
 				key={piece.block.kind === "tool" ? piece.block.id : `${piece.block.kind}-${piece.index}`}
