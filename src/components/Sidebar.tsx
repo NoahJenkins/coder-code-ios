@@ -3,11 +3,13 @@ import { useState } from "react";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { useClient, useSession } from "@/auth/session";
+import { activeFilterCount, type ChatFilters, DEFAULT_FILTERS } from "@/chat/chatList";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { type Section, useSplit } from "@/layout/split";
 import { cancelPushRegistration, unregisterPush } from "@/push/push";
 import { colors, space } from "@/theme";
 
+import { ChatFilterSheet } from "./ChatFilterSheet";
 import { ChatListBody } from "./ChatList";
 import { CreateWorkspaceSheet } from "./CreateWorkspaceSheet";
 import { NewChatSheet } from "./NewChatSheet";
@@ -47,6 +49,9 @@ export function Sidebar() {
 	// One search text per section, so switching does not lose it.
 	const [search, setSearch] = useState<Record<Section, string>>({ chats: "", workspaces: "" });
 	const [composing, setComposing] = useState<Section | null>(null);
+	const [filters, setFilters] = useState<ChatFilters>(DEFAULT_FILTERS);
+	const [filtering, setFiltering] = useState(false);
+	const filterCount = activeFilterCount(filters);
 	const user = state.status === "signedIn" ? state.user : null;
 	const title = section === "chats" ? "Chats" : "Workspaces";
 
@@ -68,8 +73,9 @@ export function Sidebar() {
 					</Pressable>
 				</View>
 				<SegmentedControl value={section} onChange={setSection} />
+				<View style={styles.searchRow}>
 				<TextInput
-					style={styles.search}
+					style={[styles.search, styles.searchField]}
 					value={search[section]}
 					onChangeText={(text) => setSearch((prev) => ({ ...prev, [section]: text }))}
 					placeholder="Search"
@@ -79,13 +85,36 @@ export function Sidebar() {
 					autoCapitalize="none"
 					accessibilityLabel={`Search ${title.toLowerCase()}`}
 				/>
+				{section === "chats" ? (
+					<Pressable
+						onPress={() => setFiltering(true)}
+						style={({ pressed }) => [styles.filterButton, pressed && styles.pressed]}
+						accessibilityRole="button"
+						accessibilityLabel={filterCount > 0 ? `Filters, ${filterCount} on` : "Filters"}
+						hitSlop={6}
+					>
+						<SymbolView
+							name={filterCount > 0 ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle"}
+							size={24}
+							tintColor={colors.tint}
+						/>
+					</Pressable>
+				) : null}
+				</View>
+				{section === "chats" && filters.archived ? <Text style={styles.filterNote}>Archived chats</Text> : null}
 			</View>
 			{section === "chats" ? (
-				<ChatListBody search={search.chats} />
+				<ChatListBody search={search.chats} filters={filters} />
 			) : (
 				<WorkspaceListBody search={search.workspaces} />
 			)}
 			<NewChatSheet visible={composing === "chats"} onClose={() => setComposing(null)} />
+			<ChatFilterSheet
+				visible={filtering}
+				filters={filters}
+				onChange={setFilters}
+				onClose={() => setFiltering(false)}
+			/>
 			<CreateWorkspaceSheet visible={composing === "workspaces"} onClose={() => setComposing(null)} />
 			<View style={styles.footer}>
 				<Text style={styles.footerText} numberOfLines={1}>
@@ -129,6 +158,10 @@ export function Sidebar() {
 }
 
 const styles = StyleSheet.create({
+	searchRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+	searchField: { flex: 1 },
+	filterButton: { minWidth: 36, minHeight: 36, alignItems: "center", justifyContent: "center" },
+	filterNote: { fontSize: 13, fontWeight: "600", color: colors.secondaryLabel },
 	root: { flex: 1, backgroundColor: colors.background },
 	header: { paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.sm, gap: space.sm },
 	titleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },

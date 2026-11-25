@@ -1,5 +1,6 @@
 import { useGlobalSearchParams, usePathname } from "expo-router";
-import { useMemo } from "react";
+import { SymbolView } from "expo-symbols";
+import { useEffect, useMemo, useState } from "react";
 import {
 	ActivityIndicator,
 	FlatList,
@@ -13,7 +14,9 @@ import {
 import { useAgentAvatars } from "@/agentAvatars";
 import type { Chat } from "@/api/typesGenerated";
 import { useSession } from "@/auth/session";
-import { useChats } from "@/chat/useChats";
+import { activeFilterCount, type ChatFilters } from "@/chat/chatList";
+import { useChatActions } from "@/chat/useChatActions";
+import { useChatList } from "@/chat/useChats";
 import { useSplit } from "@/layout/split";
 import { colors, space } from "@/theme";
 
@@ -45,16 +48,19 @@ function ChatRow({
 	selected,
 	avatars,
 	onPress,
+	onLongPress,
 }: {
 	chat: Chat;
 	selected: boolean;
 	avatars: boolean;
 	onPress: () => void;
+	onLongPress: () => void;
 }) {
 	const subtitle = chat.last_turn_summary || chat.summary || "";
 	return (
 		<Pressable
 			onPress={onPress}
+			onLongPress={onLongPress}
 			style={({ pressed }) => [
 				styles.row,
 				selected && styles.rowSelected,
@@ -63,6 +69,10 @@ function ChatRow({
 			accessibilityRole="button"
 			accessibilityState={{ selected }}
 			accessibilityLabel={chat.title}
+			accessibilityActions={[{ name: "longpress", label: "Chat actions" }]}
+			onAccessibilityAction={(e) => {
+				if (e.nativeEvent.actionName === "longpress") onLongPress();
+			}}
 		>
 			{avatars ? (
 				<View style={styles.avatarColumn}>
@@ -76,6 +86,9 @@ function ChatRow({
 			)}
 			<View style={styles.rowBody}>
 				<View style={styles.rowTop}>
+					{chat.pin_order > 0 ? (
+						<SymbolView name="pin.fill" size={12} tintColor={colors.secondaryLabel} accessibilityLabel="Pinned" />
+					) : null}
 					<Text style={styles.rowTitle} numberOfLines={1}>
 						{chat.title || "Untitled chat"}
 					</Text>
@@ -104,30 +117,47 @@ function ChatRow({
 	);
 }
 
-/** The chat rows of the first column, filtered by the search text. */
-export function ChatListBody({ search }: { search: string }) {
-	const { data, isLoading, error, refetch, isRefetching } = useChats();
-	const { openChat } = useSplit();
+/** The text after the user stops typing for `ms`. */
+const useDebounced = (value: string, ms: number) => {
+	const [debounced, setDebounced] = useState(value);
+	useEffect(() => {
+		const timer = setTimeout(() => setDebounced(value), ms);
+		return () => clearTimeout(timer);
+	}, [value, ms]);
+	return debounced;
+};
+
+/** The chat rows of the first column: server search and filters, 50 at a time. */
+export function ChatListBody({ search, filters }: { search: string; filters: ChatFilters }) {
+	const query = useDebounced(search, 500);
+	const { chats: data, isLoading, error, refetch, isRefetching, fetchNextPage, hasNextPage, isFetchingNextPage } =
+		useChatList(filters, query);
+	const { openChat, showList } = useSplit();
 	const { state } = useSession();
 	const avatars = useAgentAvatars(state.status === "signedIn" ? state.user?.id : undefined).on;
 	const pathname = usePathname();
 	const params = useGlobalSearchParams<{ id?: string }>();
 	const selectedId = pathname.startsWith("/chats/") ? params.id : undefined;
-
+	const { showMenu } = useChatActions((chat) => {
+		// An archived chat leaves the list: close it when it is open.
+		if (chat.id === selectedId && !filters.archived) showList();
+	});
 	const chats = useMemo(() => {
-		const q = search.trim().toLowerCase();
-		const list = (data ?? []).filter((c) => !q || c.title.toLowerCase().includes(q));
-		// Keep the server order, but lift chats that need attention.
+		// The web also hides read chats at once in the unread view.
+		const list = filters.unreadOnly ? data.filter((c) => c.has_unread) : data;
+		// Keep pinned chats on top; among the others, lift chats that need attention.
 		return list
 			.map((chat, index) => ({ chat, index }))
 			.sort((a, b) => {
+				const pinA = a.chat.pin_order > 0 ? 0 : 1;
+				const pinB = b.chat.pin_order > 0 ? 0 : 1;
+				if (pinA !== pinB || pinA === 0) return pinA - pinB || a.index - b.index;
 				const pa = ATTENTION[a.chat.status] ?? 9;
 				const pb = ATTENTION[b.chat.status] ?? 9;
 				return pa - pb || a.index - b.index;
 			})
 			.map(({ chat }) => chat);
-	}, [data, search]);
-
+	}, [data, filters.unreadOnly]);
 	if (isLoading) return <ActivityIndicator style={styles.center} />;
 	if (error) {
 		return (
@@ -149,15 +179,25 @@ export function ChatListBody({ search }: { search: string }) {
 					selected={item.id === selectedId}
 					avatars={avatars}
 					onPress={() => openChat(item.id)}
+					onLongPress={() => showMenu(item)}
 				/>
 			)}
 			ItemSeparatorComponent={() => <View style={[styles.separator, avatars && styles.avatarSeparator]} />}
 			refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={() => void refetch()} />}
 			contentInsetAdjustmentBehavior="automatic"
 			keyboardDismissMode="on-drag"
+			onEndReached={() => {
+				if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
+			}}
+			onEndReachedThreshold={0.5}
+			ListFooterComponent={isFetchingNextPage ? <ActivityIndicator style={styles.more} /> : undefined}
 			ListEmptyComponent={
 				<Text style={styles.empty}>
-					{search ? "No chats match your search." : "No chats yet. Tap New to start one."}
+					{search || activeFilterCount(filters) > 0
+						? filters.archived
+							? "No archived chats match."
+							: "No chats match your search or filters."
+						: "No chats yet. Tap New to start one."}
 				</Text>
 			}
 		/>
@@ -185,6 +225,7 @@ export const listStyles = StyleSheet.create({
 });
 
 const styles = StyleSheet.create({
+	more: { margin: space.lg },
 	...listStyles,
 	unreadColumn: { width: 24, alignItems: "center", paddingTop: 7 },
 	unreadDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.tint },
