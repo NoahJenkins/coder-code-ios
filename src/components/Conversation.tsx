@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import {
 	ActivityIndicator,
@@ -9,9 +10,11 @@ import {
 	View,
 } from "react-native";
 
-import { deleteQueuedMessage } from "@/api/chats";
+import { deleteQueuedMessage, updateChat } from "@/api/chats";
+import type { Chat } from "@/api/typesGenerated";
 import { useClient, useSession } from "@/auth/session";
 import { ChatAnswerContext } from "@/chat/answerContext";
+import { askState, IMPLEMENT_PLAN_TEXT } from "@/chat/builtInTools";
 import { compactTokens, contextUsage, waitsForAnswer } from "@/chat/harnessTools";
 import { buildRows, type Row } from "@/chat/rows";
 import { isBusy } from "@/chat/timeline";
@@ -107,7 +110,9 @@ export function Conversation({ chatId }: { chatId: string }) {
 	// Only the owner answers requests and changes settings (the server checks
 	// too). A session restored offline has no user yet: let the server decide.
 	const isOwner = !!chat && !chat.archived && (!userId || userId === chat.owner_id);
-	const answer = useMemo(() => ({ chatId, canAnswer: isOwner }), [chatId, isOwner]);
+	const queryClient = useQueryClient();
+	const asks = useMemo(() => askState([...rows].reverse()), [rows]);
+	const idle = !busy && status !== "requires_action" && timeline.live.length === 0;
 	// A harness that waits for a permission or secret answer keeps the chat
 	// "running": show that it needs the user.
 	const waiting = useMemo(
@@ -117,8 +122,42 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const usage = contextUsage(chat?.harness);
 	const lastError = timeline.error ?? chat?.last_error;
 	const settings = useChatSettings(chat);
-	const withSettings = (text: string) =>
-		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
+	const withSettings = (text: string, extra: { plan_mode?: "plan" | "" } = {}) =>
+		send(text, { ...(settings.kind === "builtIn" ? settings.messageSettings() : {}), ...extra });
+	const answer = {
+		chatId,
+		canAnswer: isOwner,
+		idle,
+		latestAskId: asks.latestAskId,
+		askAnswers: asks.answers,
+		send: (text: string) => withSettings(text),
+		implementPlan: async () => {
+			const res = await withSettings(IMPLEMENT_PLAN_TEXT, { plan_mode: "" });
+			queryClient.setQueryData<Chat>(["chat", chatId], (prev) => (prev ? { ...prev, plan_mode: undefined } : prev));
+			return res;
+		},
+	};
+	// Plan mode (built-in agent only): the agent plans before it changes code.
+	const planMode =
+		settings.kind === "builtIn" && chat && !chat.harness && isOwner
+			? {
+					on: chat.plan_mode === "plan",
+					set: async (on: boolean) => {
+						const before = chat.plan_mode;
+						queryClient.setQueryData<Chat>(["chat", chatId], (prev) =>
+							prev ? { ...prev, plan_mode: on ? "plan" : undefined } : prev,
+						);
+						try {
+							await updateChat(client, chatId, { plan_mode: on ? "plan" : "" });
+						} catch (err) {
+							queryClient.setQueryData<Chat>(["chat", chatId], (prev) =>
+								prev ? { ...prev, plan_mode: before } : prev,
+							);
+							throw err;
+						}
+					},
+				}
+			: undefined;
 
 	return (
 		<ChatAnswerContext.Provider value={answer}>
@@ -205,7 +244,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 					</View>
 				) : null}
 
-				<ChatSettingsBar settings={settings} layout={layout} />
+				<ChatSettingsBar settings={settings} layout={layout} planMode={planMode} />
 				<Composer
 					chatId={chatId}
 					busy={busy}

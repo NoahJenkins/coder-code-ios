@@ -1,15 +1,14 @@
 import * as Haptics from "expo-haptics";
-import { memo, useState } from "react";
+import { useState } from "react";
 import {
 	Pressable,
 	ScrollView,
 	StyleSheet,
 	Text,
-	useColorScheme,
 	View,
 } from "react-native";
+import { ASK_TOOL, PROPOSE_PLAN_TOOL } from "@/chat/builtInTools";
 import { reasoningStartsOpen, toolStartsOpen, useDisplayPreferences } from "@/settings/displayPrefs";
-import { useMarkdown } from "react-native-marked";
 
 import {
 	type DiffItem,
@@ -26,23 +25,12 @@ import {
 import type { LiveBlock } from "@/chat/timeline";
 import { colors, fonts, space } from "@/theme";
 
+import { AskUserQuestionCard, ProposePlanCard } from "./BuiltInCards";
+import { MarkdownText } from "./MarkdownText";
 import { PermissionCard, PlanCard, SecretCard } from "./HarnessCards";
 
-/** Markdown for assistant text. */
-export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
-	const scheme = useColorScheme();
-	const elements = useMarkdown(text, {
-		colorScheme: scheme ?? undefined,
-		styles: {
-			text: { fontSize: 17, lineHeight: 24, color: colors.label },
-			paragraph: { paddingVertical: 3 },
-			code: { backgroundColor: colors.secondaryBackground, borderRadius: 8, padding: space.md },
-			codespan: { fontFamily: fonts.mono, fontSize: 15, backgroundColor: colors.tertiaryFill },
-			link: { color: colors.tint },
-		},
-	});
-	return <View>{elements}</View>;
-});
+/** Markdown for assistant text (it lives in its own file, so cards can use it without an import cycle). */
+export { MarkdownText };
 
 const summarizeArgs = (args: string): string => {
 	try {
@@ -262,6 +250,8 @@ export function BlockView({ block, live }: { block: LiveBlock; live: boolean }) 
 			if (block.name === PERMISSION_TOOL) return <PermissionCard block={block} />;
 			if (SECRET_TOOLS.has(block.name)) return <SecretCard block={block} />;
 			if (block.name === PLAN_TOOL) return <PlanCard block={block} />;
+			if (block.name === ASK_TOOL) return <AskUserQuestionCard block={block} />;
+			if (block.name === PROPOSE_PLAN_TOOL) return <ProposePlanCard block={block} />;
 			return <ToolCard block={block} />;
 	}
 }

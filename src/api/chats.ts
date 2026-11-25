@@ -3,9 +3,10 @@ import type {
 	Chat,
 	ChatHarness,
 	ChatHarnessOption,
-	ChatHarnessRateLimits,
 	ChatHarnessPermissionAnswer,
+	ChatHarnessRateLimits,
 	ChatMessagesResponse,
+	ChatPlanMode,
 	ChatSecretAnswerRequest,
 	ChatSecretAnswerResponse,
 	CreateChatMessageRequest,
@@ -15,6 +16,7 @@ import type {
 	RefreshChatHarnessRateLimitsRequest,
 	RefreshChatHarnessRateLimitsResponse,
 	UpdateChatHarnessRequest,
+	UpdateChatRequest,
 	User,
 } from "./typesGenerated";
 
@@ -115,3 +117,17 @@ export const answerChatSecret = (client: CoderClient, chatId: string, req: ChatS
 /** Forks a harness chat with its session; returns the new chat. */
 export const forkHarnessChat = (client: CoderClient, chatId: string) =>
 	client.request<Chat>("POST", `/api/v2/chats/${chatId}/harness/fork`);
+
+/**
+ * Changes a chat: title, archived, pin order, read state, or plan mode.
+ * An empty plan_mode clears it (the generated type cannot say so).
+ */
+export const updateChat = (
+	client: CoderClient,
+	chatId: string,
+	body: Omit<UpdateChatRequest, "plan_mode"> & { plan_mode?: ChatPlanMode | "" },
+) => client.request<void>("PATCH", `/api/v2/chats/${encodeURIComponent(chatId)}`, { body });
+
+/** A stored chat file as text (for example a proposed plan). */
+export const getChatFileText = (client: CoderClient, fileId: string, signal?: AbortSignal) =>
+	client.request<string>("GET", `/api/v2/chats/files/${encodeURIComponent(fileId)}`, { signal, text: true });
