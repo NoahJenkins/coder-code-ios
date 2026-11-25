@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useGlobalSearchParams } from "expo-router";
+import { router, useGlobalSearchParams } from "expo-router";
 import * as WebBrowser from "expo-web-browser";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
@@ -165,6 +165,14 @@ function Details({ chat }: { chat: Chat }) {
 				<Field label="Directory" value={chat.harness?.working_directory} />
 				<Settings chat={chat} />
 				<Field label="Created" value={new Date(chat.created_at).toLocaleString()} />
+				{chat.workspace_id || chat.diff_status ? (
+					<Pressable
+						onPress={() => router.navigate({ pathname: "/diff/[id]", params: { id: chat.id } })}
+						accessibilityRole="link"
+					>
+						<Text style={styles.link}>View changes</Text>
+					</Pressable>
+				) : null}
 				<Field label="Summary" value={chat.summary} />
 				<Cost chat={chat} />
 				{chat.workspace_id ? (
