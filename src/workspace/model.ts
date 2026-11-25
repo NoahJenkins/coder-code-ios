@@ -918,7 +918,10 @@ export const deadlineInfo = (ws: Workspace, now: number): DeadlineInfo | null =>
 	const requiredSoon = !Number.isNaN(max) && max > 0 && max - deadline < 2 * HOUR && max - now < 2 * HOUR;
 	const left = deadline - now;
 	const text = requiredSoon ? "Required to stop soon" : left <= 0 ? "Workspace is shutting down" : `Stops ${fromNow(left)}`;
-	const limit = Date.parse(build.updated_at) + DEADLINE_MAX_MS;
+	// The web allows 24 hours after the build's last update; the server also
+	// refuses a time past the template's maximum.
+	const webLimit = Date.parse(build.updated_at) + DEADLINE_MAX_MS;
+	const limit = !Number.isNaN(max) && max > 0 ? Math.min(webLimit, max) : webLimit;
 	return {
 		text,
 		danger: requiredSoon || left < HOUR,

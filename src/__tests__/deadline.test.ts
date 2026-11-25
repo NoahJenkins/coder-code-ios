@@ -44,11 +44,21 @@ describe("agent logs", () => {
 	it("opens by itself when the agent is not ready or a script failed", () => {
 		expect(agentLogsStartOpen(agent({}))).toBe(false);
 		expect(agentLogsStartOpen(agent({ lifecycle_state: "start_error" }))).toBe(true);
-		expect(agentLogsStartOpen(agent({ scripts: [{ exit_code: 1 }] as WorkspaceAgent["scripts"] }))).toBe(true);
+		expect(agentLogsStartOpen(agent({ scripts: [{ exit_code: 1 }] as unknown as WorkspaceAgent["scripts"] }))).toBe(true);
 		expect(agentLogsStartOpen(agent({ lifecycle_state: "starting", logs_length: 0 }))).toBe(false);
 	});
 	it("shows lines without color codes and only the last carriage-return part", () => {
 		expect(logLineText("\u001b[32mok\u001b[0m")).toBe("ok");
 		expect(logLineText("10%\r50%\r100%")).toBe("100%");
+	});
+});
+
+describe("deadline limits", () => {
+	it("does not offer +1h past the template's maximum", () => {
+		const info = deadlineInfo(
+			ws({ deadline: new Date(NOW + 3 * HOUR).toISOString(), max_deadline: new Date(NOW + 3.5 * HOUR).toISOString() }),
+			NOW,
+		);
+		expect(info?.canExtend).toBe(false);
 	});
 });

@@ -954,7 +954,10 @@ export const useAgentLogs = (agentId: string, enabled: boolean, inLatestBuild: b
 				const fresh = (batch ?? []).filter((l) => l.id > lastId.current);
 				if (fresh.length === 0) return;
 				lastId.current = fresh[fresh.length - 1].id;
-				setLogs((prev) => [...prev, ...fresh]);
+				// Shown in time order, as the web sorts them; the ID only finds new lines.
+				setLogs((prev) =>
+					[...prev, ...fresh].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id),
+				);
 			},
 			shouldReconnect: () => liveRef.current,
 		});

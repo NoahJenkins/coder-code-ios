@@ -178,7 +178,9 @@ function AgentApps({ workspace, agent, appHost }: { workspace: Workspace; agent:
 	const apps = agent.apps.filter((a) => !a.hidden);
 	const hasTerminal = agent.display_apps.includes("web_terminal");
 	const open = (url: string) => void Linking.openURL(url);
-	const [logsOpen, setLogsOpen] = useState(() => agentLogsStartOpen(agent));
+	// Opens by itself while the agent has a problem, until the user chooses.
+	const [choice, setLogsOpen] = useState<boolean | null>(null);
+	const logsOpen = choice ?? agentLogsStartOpen(agent);
 
 	return (
 		<View style={styles.agent}>
