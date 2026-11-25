@@ -124,6 +124,14 @@ export const createWorkspace = (client: CoderClient, req: CreateWorkspaceRequest
 export const getAppHost = async (client: CoderClient) =>
 	(await client.request<AppHostResponse>("GET", "/api/v2/applications/host")).host;
 
+/** A workspace by its owner's username and its name, as in web links (/@owner/name). */
+export const getWorkspaceByName = (client: CoderClient, owner: string, name: string, signal?: AbortSignal) =>
+	client.request<Workspace>(
+		"GET",
+		`/api/v2/users/${encodeURIComponent(owner)}/workspace/${encodeURIComponent(name)}`,
+		{ signal },
+	);
+
 /** Moves the auto-stop time of a running workspace (later or earlier). */
 export const extendWorkspace = (client: CoderClient, workspaceId: string, deadline: string) =>
 	client.request<{ message: string }>("PUT", `/api/v2/workspaces/${encodeURIComponent(workspaceId)}/extend`, {
