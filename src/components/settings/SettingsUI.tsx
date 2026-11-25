@@ -88,12 +88,15 @@ export function SettingsRow({
 	description,
 	children,
 	onPress,
+	selected,
 	last,
 }: {
 	label: string;
 	description?: string;
 	children?: ReactNode;
 	onPress?: () => void;
+	/** For a choice row: VoiceOver says whether it is on. */
+	selected?: boolean;
 	/** No separator under the last row of a section. */
 	last?: boolean;
 }) {
@@ -107,7 +110,12 @@ export function SettingsRow({
 		</View>
 	);
 	return onPress ? (
-		<Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => pressed && styles.pressed}>
+		<Pressable
+			onPress={onPress}
+			accessibilityRole="button"
+			accessibilityState={selected === undefined ? undefined : { selected }}
+			style={({ pressed }) => pressed && styles.pressed}
+		>
 			{body}
 		</Pressable>
 	) : (
