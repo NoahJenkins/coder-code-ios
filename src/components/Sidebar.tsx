@@ -1,9 +1,7 @@
 import { SymbolView } from "expo-symbols";
 import { useState } from "react";
-import { ActionSheetIOS, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
-import { useAgentAvatars } from "@/agentAvatars";
-import { APPEARANCE_LABELS, type AppearancePreference, useAppearancePreference } from "@/appearance";
 import { useClient, useSession } from "@/auth/session";
 import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { type Section, useSplit } from "@/layout/split";
@@ -43,48 +41,12 @@ function SegmentedControl({ value, onChange }: { value: Section; onChange: (s: S
 
 /** The first column: chats or workspaces, with search and a New button. */
 export function Sidebar() {
-	const { section, setSection, openUsage } = useSplit();
+	const { section, setSection, openUsage, openSettings } = useSplit();
 	const { state, signOut } = useSession();
 	const client = useClient();
 	// One search text per section, so switching does not lose it.
 	const [search, setSearch] = useState<Record<Section, string>>({ chats: "", workspaces: "" });
 	const [composing, setComposing] = useState<Section | null>(null);
-	const appearance = useAppearancePreference();
-	const avatars = useAgentAvatars(state.status === "signedIn" ? state.user?.id : undefined);
-
-	const chooseAppearance = () => {
-		const options: AppearancePreference[] = ["system", "light", "dark"];
-		ActionSheetIOS.showActionSheetWithOptions(
-			{
-				title: "Appearance",
-				options: [...options.map((o) => (o === appearance.pref ? `${APPEARANCE_LABELS[o]} ✓` : APPEARANCE_LABELS[o])), "Cancel"],
-				cancelButtonIndex: options.length,
-			},
-			(index) => {
-				if (index < options.length) appearance.choose(options[index]);
-			},
-		);
-	};
-
-	// Display settings: appearance and agent avatars.
-	const chooseDisplay = () => {
-		ActionSheetIOS.showActionSheetWithOptions(
-			{
-				title: "Display",
-				options: [
-					`Appearance: ${APPEARANCE_LABELS[appearance.pref]}`,
-					avatars.on ? "Turn off agent avatars" : "Turn on agent avatars",
-					"Cancel",
-				],
-				cancelButtonIndex: 2,
-			},
-			(index) => {
-				if (index === 0) chooseAppearance();
-				else if (index === 1) avatars.setOn(!avatars.on);
-			},
-		);
-	};
-
 	const user = state.status === "signedIn" ? state.user : null;
 	const title = section === "chats" ? "Chats" : "Workspaces";
 
@@ -140,13 +102,12 @@ export function Sidebar() {
 					<SymbolView name="gauge.with.dots.needle.33percent" size={20} tintColor={colors.tint} />
 				</Pressable>
 				<Pressable
-					onPress={chooseDisplay}
+					onPress={openSettings}
 					accessibilityRole="button"
-					accessibilityLabel="Display settings"
-					accessibilityHint={`Appearance: ${APPEARANCE_LABELS[appearance.pref]}. Agent avatars: ${avatars.on ? "on" : "off"}.`}
+					accessibilityLabel="Settings"
 					hitSlop={10}
 				>
-					<SymbolView name="circle.lefthalf.filled" size={20} tintColor={colors.tint} />
+					<SymbolView name="gearshape" size={20} tintColor={colors.tint} />
 				</Pressable>
 				<Pressable
 					onPress={() =>

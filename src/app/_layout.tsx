@@ -14,6 +14,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { SignInScreen } from "@/components/SignInScreen";
 import { IN_EXPO_GO } from "@/expoGo";
 import { SplitProvider, useSplit } from "@/layout/split";
+import { AppearanceSync } from "@/settings/AppearanceSync";
 import { usePushNotifications } from "@/push/usePushNotifications";
 
 void SplashScreen.preventAutoHideAsync();
@@ -111,6 +112,7 @@ function SessionScope() {
 	return (
 		<QueryClientProvider client={queryClient}>
 			<SplitProvider>
+				<AppearanceSync />
 				<SignedInLayout />
 			</SplitProvider>
 		</QueryClientProvider>

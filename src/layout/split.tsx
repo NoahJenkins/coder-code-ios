@@ -29,6 +29,8 @@ interface SplitContextValue {
 	openWorkspace: (workspaceId: string) => void;
 	/** Opens the harness subscription limits. */
 	openUsage: () => void;
+	/** Opens the settings list. */
+	openSettings: () => void;
 	/** Goes back to the list, for example after a workspace is deleted. */
 	showList: () => void;
 }
@@ -59,6 +61,11 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 		ref.current?.show("secondary");
 	}, []);
 
+	const openSettings = useCallback(() => {
+		router.navigate("/settings");
+		ref.current?.show("secondary");
+	}, []);
+
 	const showList = useCallback(() => {
 		// In the Expo Go stack, go back to the list (or replace the screen
 		// with it), so a back swipe cannot return to a deleted workspace.
@@ -79,9 +86,10 @@ export function SplitProvider({ children }: { children: ReactNode }) {
 			openChat,
 			openWorkspace,
 			openUsage,
+			openSettings,
 			showList,
 		}),
-		[collapsed, inspectorOpen, section, openChat, openWorkspace, openUsage, showList],
+		[collapsed, inspectorOpen, section, openChat, openWorkspace, openUsage, openSettings, showList],
 	);
 	return <SplitContext.Provider value={value}>{children}</SplitContext.Provider>;
 }
