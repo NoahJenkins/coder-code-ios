@@ -1,3 +1,4 @@
+import { Image } from "expo-image";
 import * as Haptics from "expo-haptics";
 import { memo, useState } from "react";
 import {
@@ -8,6 +9,7 @@ import {
 	useColorScheme,
 	View,
 } from "react-native";
+import { toolResultImage } from "@/chat/attachments";
 import { reasoningStartsOpen, toolStartsOpen, useDisplayPreferences } from "@/settings/displayPrefs";
 import { useMarkdown } from "react-native-marked";
 
@@ -141,6 +143,8 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 	const done = block.result !== undefined;
 	const result = block.result ?? "";
 	const harness = parseHarnessResult(block.result);
+	// A screenshot or other image that the tool returned ({ data, mime_type }).
+	const image = harness ? null : toolResultImage(block.result);
 	const command = harnessCommand(parseArgs(block.args));
 	const path = toolPath(block.args, harness);
 	const failed = block.isError || harness?.status === "failed";
@@ -219,7 +223,9 @@ export function ToolCard({ block }: { block: Extract<LiveBlock, { kind: "tool" }
 							</Text>
 						</ScrollView>
 					) : null}
-					{done ? (
+					{done && image ? (
+						<Image source={image} style={styles.resultImage} contentFit="contain" accessibilityLabel="Tool result image" />
+					) : done ? (
 						<ScrollView style={styles.codeScroll} nestedScrollEnabled>
 							<Text style={[styles.code, block.isError && { color: colors.danger }]} selectable>
 								{clip(result) || "(no output)"}
@@ -267,6 +273,7 @@ export function BlockView({ block, live }: { block: LiveBlock; live: boolean }) 
 }
 
 const styles = StyleSheet.create({
+	resultImage: { width: "100%", height: 240, borderRadius: 8, backgroundColor: colors.fill },
 	tool: {
 		borderRadius: 10,
 		backgroundColor: colors.secondaryBackground,

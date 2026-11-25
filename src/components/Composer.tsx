@@ -1,4 +1,5 @@
 import * as Haptics from "expo-haptics";
+import { SymbolView } from "expo-symbols";
 import { useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 
@@ -6,14 +7,19 @@ import type { ChatHarnessCommand } from "@/api/typesGenerated";
 
 import { getDraft, setDraft } from "@/chat/drafts";
 import { matchCommands } from "@/chat/harnessTools";
+import { useAttachments } from "@/chat/useAttachments";
 import type { LayoutClass } from "@/layout/useLayoutClass";
 import { colors, space } from "@/theme";
+
+import { PendingAttachments } from "./Attachments";
 
 interface Props {
 	chatId: string;
 	busy: boolean;
 	layout: LayoutClass;
-	onSend: (text: string) => Promise<unknown>;
+	onSend: (text: string, options?: { fileIds?: readonly string[] }) => Promise<unknown>;
+	/** The chat's organization: attachments upload into it. No attach button without it. */
+	organizationId?: string;
 	onStop: () => Promise<unknown>;
 	/** A settings bar sits right above: it draws the separator. */
 	attached?: boolean;
@@ -25,7 +31,8 @@ interface Props {
  * The message box. Mount one per chat (use `key`). While the agent runs, a send steers the turn (the server
  * default) and the Stop button interrupts it.
  */
-export function Composer({ chatId, busy, layout, onSend, onStop, attached = false, commands }: Props) {
+export function Composer({ chatId, busy, layout, onSend, onStop, attached = false, commands, organizationId }: Props) {
+	const files = useAttachments(organizationId);
 	const [text, setText] = useState(() => getDraft(chatId));
 	const [sending, setSending] = useState(false);
 	const [stopping, setStopping] = useState(false);
@@ -38,12 +45,13 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 
 	const send = async () => {
 		const value = text.trim();
-		if (!value || sending) return;
+		if ((!value && files.fileIds.length === 0) || sending || files.uploading) return;
 		setSending(true);
 		setError(null);
 		try {
-			await onSend(value);
+			await onSend(value, files.fileIds.length > 0 ? { fileIds: files.fileIds } : undefined);
 			update("");
+			files.clear();
 			void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "The message was not sent.");
@@ -63,7 +71,7 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 		}
 	};
 
-	const canSend = text.trim().length > 0 && !sending;
+	const canSend = (text.trim().length > 0 || files.fileIds.length > 0) && !sending && !files.uploading;
 	const suggestions = matchCommands(text, commands).slice(0, 6);
 
 	return (
@@ -93,7 +101,19 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 					))}
 				</ScrollView>
 			) : null}
+			<PendingAttachments items={files.items} onRemove={files.remove} />
 			<View style={styles.row}>
+				{organizationId ? (
+					<Pressable
+						onPress={files.pick}
+						style={({ pressed }) => [styles.attach, pressed && styles.pressed]}
+						accessibilityRole="button"
+						accessibilityLabel="Attach a photo or file"
+						hitSlop={6}
+					>
+						<SymbolView name="paperclip" size={22} tintColor={colors.tint} />
+					</Pressable>
+				) : null}
 				<TextInput
 					style={[styles.input, layout === "regular" && styles.inputRegular]}
 					value={text}
@@ -138,6 +158,7 @@ export function Composer({ chatId, busy, layout, onSend, onStop, attached = fals
 }
 
 const styles = StyleSheet.create({
+	attach: { minWidth: 40, minHeight: 44, alignItems: "center", justifyContent: "center" },
 	root: {
 		paddingHorizontal: space.md,
 		paddingTop: space.sm,

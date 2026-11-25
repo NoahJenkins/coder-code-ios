@@ -23,6 +23,7 @@ import { ColumnSafeArea } from "@/layout/ColumnSafeArea";
 import { colors, space } from "@/theme";
 
 import { AssistantTurn, FoldStateProvider } from "./AssistantTurn";
+import { MessageAttachments } from "./Attachments";
 import { BackButton } from "./BackButton";
 import { ChatErrorCallout } from "./ChatErrorCallout";
 import { ChatSettingsBar } from "./ChatSettingsBar";
@@ -49,9 +50,10 @@ function RowView({
 		case "user":
 			return (
 				<View style={[styles.userRow, width]}>
-					<View style={styles.userBubble}>
+					<MessageAttachments files={row.files} />
+					<View style={[styles.userBubble, !row.text && row.files.length > 0 && styles.hidden]}>
 						<Text style={styles.userText} selectable>
-							{row.text || "(attachment)"}
+							{row.text || (row.files.length > 0 ? "" : "(attachment)")}
 						</Text>
 						{row.attachments > 0 && row.text ? (
 							<Text style={styles.attachments}>
@@ -117,8 +119,8 @@ export function Conversation({ chatId }: { chatId: string }) {
 	const usage = contextUsage(chat?.harness);
 	const lastError = timeline.error ?? chat?.last_error;
 	const settings = useChatSettings(chat);
-	const withSettings = (text: string) =>
-		send(text, settings.kind === "builtIn" ? settings.messageSettings() : {});
+	const withSettings = (text: string, options: { fileIds?: readonly string[] } = {}) =>
+		send(text, { ...(settings.kind === "builtIn" ? settings.messageSettings() : {}), ...options });
 
 	return (
 		<ChatAnswerContext.Provider value={answer}>
@@ -211,6 +213,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 					busy={busy}
 					layout={layout}
 					onSend={withSettings}
+					organizationId={chat?.organization_id}
 					onStop={interrupt}
 					attached={settings.kind !== "none"}
 					commands={chat?.harness?.commands}
@@ -222,6 +225,7 @@ export function Conversation({ chatId }: { chatId: string }) {
 }
 
 const styles = StyleSheet.create({
+	hidden: { display: "none" },
 	root: { flex: 1, backgroundColor: colors.background },
 	flex: { flex: 1 },
 	header: {

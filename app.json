@@ -32,6 +32,14 @@
         {
           "enableBackgroundRemoteNotifications": false
         }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Coder Code attaches the photos that you choose to your agent chats.",
+          "cameraPermission": "Coder Code attaches the photos that you take to your agent chats.",
+          "microphonePermission": false
+        }
       ]
     ],
     "experiments": {

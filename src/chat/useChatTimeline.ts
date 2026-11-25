@@ -102,10 +102,15 @@ export const useChatTimeline = (chatId: string) => {
 				busyBehavior?: ChatBusyBehavior;
 				model_config_id?: string;
 				reasoning_effort?: string;
+				/** Uploaded chat files, sent after the text as the web does. */
+				fileIds?: readonly string[];
 			} = {},
 		) => {
 			const res = await sendChatMessage(client, chatId, {
-				content: [{ type: "text", text }],
+				content: [
+					...(text ? [{ type: "text" as const, text }] : []),
+					...(options.fileIds ?? []).map((file_id) => ({ type: "file" as const, file_id })),
+				],
 				busy_behavior: options.busyBehavior,
 				// The built-in agent's model and effort apply per message.
 				model_config_id: options.model_config_id,
