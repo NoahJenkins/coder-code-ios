@@ -1,10 +1,11 @@
 import type { CoderClient } from "./client";
 import type {
 	Chat,
+	ChatDiffContents,
 	ChatHarness,
 	ChatHarnessOption,
-	ChatHarnessRateLimits,
 	ChatHarnessPermissionAnswer,
+	ChatHarnessRateLimits,
 	ChatMessagesResponse,
 	ChatSecretAnswerRequest,
 	ChatSecretAnswerResponse,
@@ -115,3 +116,7 @@ export const answerChatSecret = (client: CoderClient, chatId: string, req: ChatS
 /** Forks a harness chat with its session; returns the new chat. */
 export const forkHarnessChat = (client: CoderClient, chatId: string) =>
 	client.request<Chat>("POST", `/api/v2/chats/${chatId}/harness/fork`);
+
+/** The chat's pull request or branch diff as one unified diff. */
+export const getChatDiff = (client: CoderClient, chatId: string, signal?: AbortSignal) =>
+	client.request<ChatDiffContents>("GET", `/api/v2/chats/${encodeURIComponent(chatId)}/diff`, { signal });
